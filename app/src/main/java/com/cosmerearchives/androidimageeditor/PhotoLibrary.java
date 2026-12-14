@@ -164,13 +164,61 @@ final class PhotoLibrary implements AutoCloseable {
         });
         Button assign = button("Add to pool", v -> choosePool(true));
         assign.setEnabled(!selected.isEmpty());
-        if (pool == null) controls(all,assign);
-        else {
-            Button remove = button("Remove", v -> update(() -> pools.remove(pool,selected)));
-            remove.setEnabled(!selected.isEmpty());
-            controls(all,assign,remove);
-        }
+        Button remove = button("Remove", v -> {
+            List<File> targets = new ArrayList<>();
+            for (File item : entries) if (selected.contains(item.getName())) targets.add(item);
+            confirmRemoval(targets,null);
+        });
+        remove.setTextColor(0xffffb4ab);
+        remove.setEnabled(!selected.isEmpty());
+        controls(all,assign,remove);
         grid.invalidateViews();
+    }
+
+    private void confirmRemoval(List<File> targets, Dialog preview) {
+        if (busy || targets.isEmpty()) return;
+        String count = targets.size()==1 ? "1 item" : targets.size()+" items";
+        if (pool == null) {
+            confirmGalleryRemoval(targets,preview,count);
+            return;
+        }
+        show(new AlertDialog.Builder(host).setTitle("Remove " + count + "?")
+                .setItems(new String[]{"From this pool only", "From gallery and all pools…"}, (d,i) -> {
+                    if (i == 1) {
+                        confirmGalleryRemoval(targets,preview,count);
+                        return;
+                    }
+                    if (preview != null) preview.dismiss();
+                    Set<String> ids = new HashSet<>();
+                    for (File item : targets) ids.add(item.getName());
+                    update(() -> pools.remove(pool,ids));
+                }).setNegativeButton("Cancel",null).create());
+    }
+
+    private void confirmGalleryRemoval(List<File> targets, Dialog preview, String count) {
+        String gallery = vault == null ? "public" : "private";
+        show(new AlertDialog.Builder(host)
+                .setTitle("Remove " + count + " from the " + gallery + " gallery?")
+                .setMessage("This permanently deletes the app’s copies from this gallery and all its pools. "
+                        + "Files outside the app stay untouched. If this is your only copy, save it first.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Remove",(d,w) -> {
+                    if (preview != null) preview.dismiss();
+                    change(() -> {
+                        try {
+                            for (File item : targets) {
+                                if (closed) break;
+                                if (vault == null) BatchStore.remove(host,item);
+                                else vault.remove(item);
+                                cache.remove(item);
+                                pools.forget(item.getName());
+                            }
+                        } finally {
+                            if (!poolError) persist();
+                        }
+                        host.runOnUiThread(() -> message("Removed " + count));
+                    });
+                }).create());
     }
 
     PhotoLibrary(Activity activity, LinearLayout panel, PrivateStore store) {
@@ -297,7 +345,7 @@ final class PhotoLibrary implements AutoCloseable {
         footer.setVisibility(View.VISIBLE);
         title.setText(vault == null ? "Public" : "Private");
         detail.setText(entries.length == 0 ? "Your collection is empty" :
-                entries.length + " items  ·  Tap to view or remove");
+                entries.length + " items  ·  Hold to select or remove");
         controls(add, explore, vr);
         explore.setEnabled(entries.length > 0);
         explore.setAlpha(entries.length > 0 ? 1f : .45f);
@@ -354,6 +402,12 @@ final class PhotoLibrary implements AutoCloseable {
                 selectionControls(grid);
             }
         });
+        grid.setOnItemLongClickListener((p,v,i,id) -> {
+            if (busy || closed || selecting) return false;
+            selected.add(entries[i].getName());
+            selectionControls(grid);
+            return true;
+        });
         body.addView(grid);
     }
 
@@ -386,18 +440,8 @@ final class PhotoLibrary implements AutoCloseable {
         Button done = button("Close", v -> dialog.dismiss());
         frame.addView(done, new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END));
         photo.setOnClickListener(v -> dialog.dismiss());
-        Button remove = button("Remove from gallery", v ->
-            show(new AlertDialog.Builder(host).setMessage("Remove this copy from the gallery and every pool? The original stays on your device.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Remove", (d,w) -> {
-                    dialog.dismiss();
-                    change(() -> {
-                        if (vault == null) BatchStore.remove(host,entry);
-                        else vault.remove(entry);
-                        pools.forget(entry.getName());
-                        if (!poolError) persist();
-                    });
-                }).create()));
+        Button remove = button(pool == null ? "Remove from gallery" : "Remove…",
+                v -> confirmRemoval(Collections.singletonList(entry),dialog));
         frame.addView(remove, new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
         if (original(entry).isFile()) {
             Button save = button("Save original",v -> {

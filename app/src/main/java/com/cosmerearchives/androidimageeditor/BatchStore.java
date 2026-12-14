@@ -733,6 +733,8 @@ public final class BatchStore {
     static void remove(Context context, File entry) throws IOException {
         if (!Arrays.asList(entries(context)).contains(entry)) throw new IOException("Unknown item");
         deleteGalleryEntry(entry);
+        for (File atlas : new File[]{wall(context),sphere(context),wallDepth(context),sphereDepth(context)})
+            new File(context.getCacheDir(),"pool_"+atlas.getName()).delete();
         wall(context).delete();
         sphere(context).delete();
         wallDepth(context).delete();
