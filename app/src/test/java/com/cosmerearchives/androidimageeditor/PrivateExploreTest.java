@@ -49,7 +49,7 @@ public class PrivateExploreTest {
             android.graphics.Paint paint=new android.graphics.Paint();
             paint.setColor(Color.RED);
             canvas.drawRect(924,924,1124,1124,paint);
-            for (int i=0;i<4;i++) {
+            for (int i=0;i<12;i++) {
                 bitmap.setPixel(0,0,Color.BLUE+i);
                 assertTrue(store.saveCutout(bitmap).length()>(1L<<20));
             }
@@ -78,12 +78,16 @@ public class PrivateExploreTest {
             Bitmap target=Bitmap.createBitmap(800,800,Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(target);
             view.layout(0,0,800,800);
-            for (int i=0;i<250 && target.getPixel(400,400)!=Color.RED;i++) {
+            // Twelve stills occupy two rows. Sample the upper row, above the center gap.
+            int upperY=Math.round(400-800*.88f*(float)Math.tan(Math.PI/8));
+            for (int i=0;i<250;i++) {
                 view.draw(canvas);
+                if (target.getPixel(400,upperY)==Color.RED && target.getPixel(20,upperY)!=0xff080b13) break;
                 Thread.sleep(20);
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
             }
-            assertEquals(Color.RED,target.getPixel(400,400));
+            assertEquals(Color.RED,target.getPixel(400,upperY));
+            assertNotEquals(0xff080b13,target.getPixel(20,upperY));
             assertFalse(host.isFinishing());
             assertTrue((host.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE)!=0);
             find(root,"Library").performClick();

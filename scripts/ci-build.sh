@@ -43,3 +43,4 @@ if [[ ! -d "$ANDROID_HOME/ndk/26.3.11579264" ||
   "$SDKMANAGER" --install "ndk;26.3.11579264" "cmake;3.22.1"
 fi
 "$work/gradle-8.9/bin/gradle" --no-daemon --console=plain --stacktrace :app:testReleaseUnitTest :app:assembleRelease
+python3 scripts/check-explore-apk.py "$ANDROID_HOME/build-tools/35.0.0/dexdump" app/build/outputs/apk/release/app-release-unsigned.apk

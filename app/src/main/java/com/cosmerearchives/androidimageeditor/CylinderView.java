@@ -182,7 +182,8 @@ final class CylinderView extends android.widget.FrameLayout {
     private void prioritize() {
         order.clear();
         order.addAll(visible.keySet());
-        order.sort(Comparator.comparingDouble(distance::get));
+        // D8 can compile comparingDouble(distance::get) into a cast of Float to Double.
+        order.sort((left,right) -> Float.compare(distance.get(left),distance.get(right)));
         int targetLimit = PanelQuality.target(Float.MAX_VALUE,order.size(),budget);
         List<File> wanted = new ArrayList<>();
         for (File file : order) {
