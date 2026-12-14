@@ -45,8 +45,11 @@ final class Pools {
         return Arrays.stream(all).filter(f -> members.contains(f.getName())).toArray(File[]::new);
     }
 
-    void add(String name, Collection<String> ids) {
-        groups.computeIfAbsent(name, ignored -> new HashSet<>()).addAll(ids);
+    int add(String name, Collection<String> ids) {
+        Set<String> members=groups.computeIfAbsent(name, ignored -> new HashSet<>());
+        int before=members.size();
+        members.addAll(ids);
+        return members.size()-before;
     }
 
     void remove(String name, Collection<String> ids) { groups.get(name).removeAll(ids); }

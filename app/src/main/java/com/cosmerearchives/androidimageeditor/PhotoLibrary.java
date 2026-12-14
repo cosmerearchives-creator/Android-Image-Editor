@@ -270,11 +270,8 @@ final class PhotoLibrary implements AutoCloseable {
         actions.setPadding(0, dp(12), 0, dp(6));
         panel.addView(actions);
         add = button("+ Media", v -> {
-            if (vault == null) pick();
-            else show(new AlertDialog.Builder(host).setTitle("Add private copies?")
-                    .setMessage("The originals stay where they are. Photos and videos are copied at original quality.")
-                    .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Choose media",(d,w) -> pick()).create());
+            if (pool==null) pickDevice();
+            else new PoolPicker().open();
         });
         explore = button("Explore", v -> viewCylinder(entries,null,null));
         studioButton=button("Cylinders",v -> cylinders());
@@ -296,6 +293,132 @@ final class PhotoLibrary implements AutoCloseable {
         }
         panel.addView(footer);
         refresh();
+    }
+
+    private final class PoolPicker {
+        private final PoolImport available=new PoolImport(vault!=null,BatchStore.importedImages(host),
+                vault==null ? new File[0] : vault.entries(),entries);
+        private final Set<File> chosen=new LinkedHashSet<>();
+        private final Dialog dialog=new Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        private final FrameLayout content=new FrameLayout(host);
+        private final TextView info=label("",14);
+        private final Button publicTab=button("Public",v -> browse(false));
+        private final Button privateTab=button("Private",v -> browse(true));
+        private final Button all=button("Select all",v -> toggleAll());
+        private final Button submit=button("Add",v -> submit());
+        private final Button device=button("From device",v -> {
+            dialog.dismiss();
+            pickDevice();
+        });
+        private File[] visible;
+        private GridView grid;
+
+        private void row(LinearLayout panel,Button... buttons) {
+            LinearLayout line=new LinearLayout(host);
+            for (Button button : buttons) {
+                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-2,1);
+                if (line.getChildCount()>0) size.leftMargin=dp(6);
+                line.addView(button,size);
+            }
+            panel.addView(line);
+        }
+
+        void open() {
+            LinearLayout panel=new LinearLayout(host);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackgroundColor(0xff10131b);
+            panel.setFitsSystemWindows(true);
+            panel.setPadding(dp(14),dp(18),dp(14),dp(14));
+            TextView title=label("Add to "+pool,22);
+            title.setMaxLines(2);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            title.setPadding(0,0,0,dp(12));
+            panel.addView(title);
+            if (vault!=null) row(panel,privateTab,publicTab);
+            info.setPadding(0,dp(10),0,dp(10));
+            panel.addView(info);
+            panel.addView(content,new LinearLayout.LayoutParams(-1,0,1));
+            row(panel,button("Cancel",v -> dialog.dismiss()),all,device,submit);
+            dialog.setContentView(panel);
+            browse(vault!=null);
+            show(dialog);
+        }
+
+        private void browse(boolean fromPrivate) {
+            visible=available.items(fromPrivate);
+            publicTab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(fromPrivate ? 0xff303849 : 0xff5453bc));
+            privateTab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(fromPrivate ? 0xff5453bc : 0xff303849));
+            publicTab.setSelected(!fromPrivate);
+            privateTab.setSelected(fromPrivate);
+            info.setText(vault==null ? "Public gallery · Choose photos and videos" : fromPrivate
+                    ? "Choose items from your private gallery."
+                    : "Public items will be copied into private storage. Originals stay public.");
+            content.removeAllViews();
+            grid=mediaGrid(visible,fromPrivate ? vault : null,chosen::contains);
+            grid.setOnItemClickListener((parent,v,i,id) -> {
+                File file=(File)parent.getItemAtPosition(i);
+                if (!chosen.add(file)) chosen.remove(file);
+                updateSelection();
+            });
+            if (visible.length==0) {
+                TextView empty=label("No more items to add from this gallery.",16);
+                empty.setGravity(Gravity.CENTER);
+                content.addView(empty);
+            } else content.addView(grid);
+            updateSelection();
+        }
+
+        private void toggleAll() {
+            List<File> files=Arrays.asList(visible);
+            if (chosen.containsAll(files)) chosen.removeAll(files);
+            else chosen.addAll(files);
+            updateSelection();
+        }
+
+        private void updateSelection() {
+            all.setEnabled(visible.length>0);
+            all.setText(visible.length>0 && chosen.containsAll(Arrays.asList(visible)) ? "Clear" : "Select all");
+            device.setVisibility(chosen.isEmpty() ? View.VISIBLE : View.GONE);
+            submit.setVisibility(chosen.isEmpty() ? View.GONE : View.VISIBLE);
+            submit.setText("Add "+chosen.size());
+            submit.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff5453bc));
+            grid.invalidateViews();
+        }
+
+        private void submit() {
+            if (closed || busy || chosen.isEmpty()) return;
+            dialog.dismiss();
+            String destination=pool;
+            change(() -> {
+                Set<String> ids=new HashSet<>();
+                int done=0;
+                try {
+                    for (File file : chosen) {
+                        if (closed) return;
+                        int index=++done;
+                        host.runOnUiThread(() -> {
+                            if (!closed && busy) detail.setText("Adding "+index+" of "+chosen.size());
+                        });
+                        ids.add(available.memberId(file,entry -> vault.copyPublic(entry)));
+                    }
+                } finally {
+                    if (!closed && !ids.isEmpty()) {
+                        int added=pools.add(destination,ids);
+                        persist();
+                        host.runOnUiThread(() -> message(added==0 ? "Already in this pool" :
+                                "Added "+added+" to "+destination));
+                    }
+                }
+            });
+        }
+    }
+
+    private void pickDevice() {
+        if (vault == null) pick();
+        else show(new AlertDialog.Builder(host).setTitle("Add private copies?")
+                .setMessage("The originals stay where they are. Photos and videos are copied at original quality.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Choose media",(d,w) -> pick()).create());
     }
 
     private void pick() {
@@ -365,53 +488,20 @@ final class PhotoLibrary implements AutoCloseable {
         title.setText(vault == null ? "Public" : "Private");
         detail.setText(entries.length == 0 ? "Your collection is empty" :
                 entries.length + " items  ·  Hold to select or remove");
+        add.setText(pool==null ? "+ Media" : "+ Add");
         controls(add, explore, studioButton, vr);
         explore.setEnabled(entries.length > 0);
         explore.setAlpha(entries.length > 0 ? 1f : .45f);
         add.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff5453bc));
         if (entries.length == 0) {
-            TextView hint = label(pool != null ? "Add media here, or go to All photos → Select → Add to pool." :
+            TextView hint = label(pool != null ? "Tap + Add to choose from your gallery or device." :
                     vault == null ? "Choose media or tap + Pool to organize your library." :
                     "Private copies stay separate on this device.\nOriginals remain outside the vault.\nUninstalling or forgetting the gallery password can make copies unrecoverable.", 16);
             hint.setGravity(Gravity.CENTER);
             body.addView(hint);
             return;
         }
-        GridView grid = new GridView(host);
-        grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setColumnWidth(dp(104));
-        grid.setHorizontalSpacing(dp(4));
-        grid.setVerticalSpacing(dp(4));
-        grid.setAdapter(new BaseAdapter() {
-            public int getCount() { return entries.length; }
-            public File getItem(int i) { return entries[i]; }
-            public long getItemId(int i) { return i; }
-            public View getView(int i, View old, ViewGroup parent) {
-                ImageView tile = old == null ? new ImageView(host) : (ImageView) old;
-                tile.setLayoutParams(new AbsListView.LayoutParams(-1, dp(124)));
-                tile.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                File file = entries[i];
-                tile.setTag(file);
-                tile.setForeground(isVideo(file) ? host.getDrawable(android.R.drawable.ic_media_play) : null);
-                tile.setForegroundGravity(Gravity.CENTER);
-                tile.setContentDescription(vault == null ? BatchStore.importedName(file) : (isVideo(file) ? "Private video " : "Private photo ") + (i+1));
-                boolean marked = selected.contains(file.getName());
-                int border = marked ? dp(5) : 0;
-                tile.setPadding(border,border,border,border);
-                tile.setBackgroundColor(marked ? 0xffaca5ff : Color.TRANSPARENT);
-                tile.setSelected(marked);
-                tile.setImageBitmap(cache.get(file));
-                if (!closed && cache.get(file) == null) images.execute(() -> {
-
-                    Bitmap thumb = decode(file, 512);
-                    if (!closed && thumb != null) cache.put(file, thumb);
-                    host.runOnUiThread(() -> {
-                        if (!closed && tile.getTag() == file) tile.setImageBitmap(thumb);
-                    });
-                });
-                return tile;
-            }
-        });
+        GridView grid=mediaGrid(entries,vault,file -> selected.contains(file.getName()));
         grid.setOnItemClickListener((p,v,i,id) -> {
             if (busy || closed) return;
             if (!selecting) preview(entries[i]);
@@ -430,6 +520,45 @@ final class PhotoLibrary implements AutoCloseable {
         body.addView(grid);
     }
 
+    private GridView mediaGrid(File[] files,PrivateStore source,java.util.function.Predicate<File> markedFiles) {
+        GridView grid = new GridView(host);
+        grid.setNumColumns(GridView.AUTO_FIT);
+        grid.setColumnWidth(dp(104));
+        grid.setHorizontalSpacing(dp(4));
+        grid.setVerticalSpacing(dp(4));
+        grid.setAdapter(new BaseAdapter() {
+            public int getCount() { return files.length; }
+            public File getItem(int i) { return files[i]; }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View old, ViewGroup parent) {
+                ImageView tile = old == null ? new ImageView(host) : (ImageView) old;
+                tile.setLayoutParams(new AbsListView.LayoutParams(-1, dp(124)));
+                tile.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                File file = files[i];
+                tile.setTag(file);
+                tile.setForeground(isVideo(file,source) ? host.getDrawable(android.R.drawable.ic_media_play) : null);
+                tile.setForegroundGravity(Gravity.CENTER);
+                tile.setContentDescription(source == null ? BatchStore.importedName(file) : (isVideo(file,source) ? "Private video " : "Private photo ") + (i+1));
+                boolean marked = markedFiles.test(file);
+                int border = marked ? dp(5) : 0;
+                tile.setPadding(border,border,border,border);
+                tile.setBackgroundColor(marked ? 0xffaca5ff : Color.TRANSPARENT);
+                tile.setSelected(marked);
+                tile.setImageBitmap(cache.get(file));
+                if (!closed && cache.get(file) == null) images.execute(() -> {
+
+                    Bitmap thumb = decode(file,512,source);
+                    if (!closed && thumb != null) cache.put(file, thumb);
+                    host.runOnUiThread(() -> {
+                        if (!closed && tile.getTag() == file) tile.setImageBitmap(thumb);
+                    });
+                });
+                return tile;
+            }
+        });
+        return grid;
+    }
+
     static void fitDecode(BitmapFactory.Options opts, int target) {
         int edge = Math.max(opts.outWidth,opts.outHeight);
         opts.inJustDecodeBounds = false;
@@ -441,11 +570,13 @@ final class PhotoLibrary implements AutoCloseable {
         }
     }
 
-    private Bitmap decode(File entry, int target) {
+    private Bitmap decode(File entry,int target) { return decode(entry,target,vault); }
+
+    private Bitmap decode(File entry,int target,PrivateStore source) {
         BitmapFactory.Options opts = new BitmapFactory.Options();
 
-        if (vault != null) {
-            try { return vault.decode(entry,target); }
+        if (source != null) {
+            try { return source.decode(entry,target); }
             catch (Exception e) {
                 host.runOnUiThread(() -> message("Private photo could not be opened"));
                 return null;
@@ -631,8 +762,10 @@ final class PhotoLibrary implements AutoCloseable {
         for (Dialog d : new ArrayList<>(dialogs)) d.dismiss();
     }
 
-    private boolean isVideo(File entry) {
-        return vault == null ? new File(entry,"video.mp4").isFile() : entry.getName().startsWith("clip-");
+    private boolean isVideo(File entry) { return isVideo(entry,vault); }
+
+    private static boolean isVideo(File entry,PrivateStore source) {
+        return source == null ? new File(entry,"video.mp4").isFile() : entry.getName().startsWith("clip-");
     }
 
     private File original(File entry) {

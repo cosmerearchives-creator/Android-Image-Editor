@@ -136,6 +136,21 @@ final class PrivateStore implements AutoCloseable {
         });
     }
 
+    String copyPublic(File entry) throws Exception {
+        File source=new File(entry,"video.mp4");
+        boolean video=source.isFile();
+        if (!video) {
+            source=new File(entry,"original");
+            if (!source.isFile()) source=new File(entry,"source.png"); // Legacy preview-only import
+        }
+        File media=source;
+        return add(video,temp -> {
+            try (InputStream in=new FileInputStream(media)) {
+                return MediaRecord.write(temp,in,key());
+            }
+        });
+    }
+
     File saveCutout(Bitmap bitmap) throws Exception {
         String name=add(false,temp -> MediaRecord.encode(temp,out -> {
             if (!bitmap.compress(Bitmap.CompressFormat.PNG,100,out)) throw new IOException();

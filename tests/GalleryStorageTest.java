@@ -12,7 +12,40 @@ public final class GalleryStorageTest {
         } catch (AEADBadTagException expected) { }
     }
 
+    private static void poolPicker() throws Exception {
+        File publicPhoto=new File("public/image_one");
+        File other=new File("public/image_two");
+        File privatePhoto=new File("private/still-one.photo");
+        File[] shared={publicPhoto,other}, locked={privatePhoto};
+        PoolImport.Copy noCopy=file -> { throw new AssertionError("Unexpected copy"); };
+        PoolImport pub=new PoolImport(false,shared,locked,new File[]{other});
+        if (!Arrays.equals(pub.items(false),new File[]{publicPhoto}) || pub.items(true).length!=0)
+            throw new AssertionError("Public picker exposed a private item or existing member");
+        if (!pub.memberId(publicPhoto,noCopy).equals(publicPhoto.getName())) throw new AssertionError();
+        try {
+            pub.memberId(privatePhoto,noCopy);
+            throw new AssertionError("Accepted a private item into a public pool");
+        } catch (IllegalArgumentException expected) { }
+
+        PoolImport priv=new PoolImport(true,shared,locked,new File[0]);
+        if (!Arrays.equals(priv.items(true),locked) || !Arrays.equals(priv.items(false),shared))
+            throw new AssertionError("Private picker missing source");
+        String encryptedId=priv.memberId(publicPhoto,file -> {
+            if (!file.equals(publicPhoto)) throw new AssertionError();
+            return "still-copy.photo";
+        });
+        Pools pools=new Pools();
+        List<String> mixed=List.of(priv.memberId(privatePhoto,noCopy),encryptedId);
+        if (pools.add("Private",mixed)!=2 || pools.add("Private",mixed)!=0) throw new AssertionError();
+        Pools reopened=Pools.decode(pools.encode());
+        File[] expected={privatePhoto,new File("private/still-copy.photo")};
+        if (!Arrays.equals(reopened.filter("Private",expected),expected) ||
+                reopened.filter("Private",shared).length!=0) throw new AssertionError("Wrong gallery IDs");
+        System.out.println("Public and private pool picker checks passed");
+    }
+
     public static void main(String[] args) throws Exception {
+        poolPicker();
         File[] all = {new File("one"),new File("two"),new File("three")};
         Pools groups = new Pools();
         groups.add("Shoot 1", List.of("one","two","one"));

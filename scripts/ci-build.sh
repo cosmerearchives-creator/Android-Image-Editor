@@ -22,7 +22,7 @@ unzip -q "$work/gradle.zip" -d "$work"
 javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/StableVersion.java tests/StableVersionTest.java
 javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/{CylinderLayout,PanelQuality}.java tests/CylinderLayoutTest.java
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.CylinderLayoutTest
-javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/{Pools,VaultCipher,GalleryKey,MediaRecord,EdgeMatte}.java tests/{GalleryStorageTest,MediaRecordTest,CutoutTest}.java
+javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/{Pools,PoolImport,VaultCipher,GalleryKey,MediaRecord,EdgeMatte}.java tests/{GalleryStorageTest,MediaRecordTest,CutoutTest}.java
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.GalleryStorageTest
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.MediaRecordTest
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.CutoutTest
