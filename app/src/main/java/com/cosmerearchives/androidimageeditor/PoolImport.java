@@ -21,6 +21,11 @@ final class PoolImport {
         return (privateSource == privatePool ? local : toEncrypt).toArray(new File[0]);
     }
 
+    File[] unpooled(boolean privateSource, Set<String> assigned) {
+        return Arrays.stream(items(privateSource))
+                .filter(file -> !assigned.contains(file.getName())).toArray(File[]::new);
+    }
+
     interface Copy { String encrypt(File entry) throws Exception; }
 
     String memberId(File file, Copy copy) throws Exception {

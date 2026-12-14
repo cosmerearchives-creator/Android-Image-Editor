@@ -23,6 +23,7 @@ public final class VrActivity extends Activity {
     private Pools groups = new Pools();
 
     public int poolActive() { return inPool() ? 1 : 0; }
+    boolean usesPoolOrder() { return groups.usesOrder(pool,design); }
     boolean inPool() { return pool != null || design != null; }
     File[] filterPool(File[] files) { return design==null ? groups.filter(pool,files) : groups.resolve(design,files); }
 

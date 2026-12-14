@@ -49,15 +49,16 @@ public final class BatchStore {
     }
     /** Stable shuffle keeps the image atlas aligned with its depth atlas. */
     static File[] sphereTiles(Context ctx,File[] originals){
-        return sphereTiles(originals,galleryMultiplier(ctx));
+        return sphereTiles(originals,galleryMultiplier(ctx),ctx instanceof VrActivity vr && vr.usesPoolOrder());
     }
-    static File[] sphereTiles(File[] originals,int repeats){
+    static File[] sphereTiles(File[] originals,int repeats,boolean keepOrder){
         if(originals.length==0)return originals;
         int desired=Math.min(MAX_MULTIPLIED_TILES,originals.length*repeats);
         desired=Math.max(originals.length,desired);
         java.util.ArrayList<File> tiles=new java.util.ArrayList<>(desired);
         tiles.addAll(Arrays.asList(originals));
         for(int i=originals.length;i<desired;i++)tiles.add(originals[i%originals.length]);
+        if(keepOrder)return tiles.toArray(new File[0]);
         long seed=0x426A3F1AL;
         for(File item:originals)seed=seed*31L+item.getName().hashCode();
         java.util.Collections.shuffle(tiles,new java.util.Random(seed));

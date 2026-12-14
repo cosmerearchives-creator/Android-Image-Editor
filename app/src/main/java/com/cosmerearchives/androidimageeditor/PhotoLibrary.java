@@ -25,7 +25,7 @@ final class PhotoLibrary implements AutoCloseable {
     private final TextView title, detail;
     private final LinearLayout actions;
     final LinearLayout footer;
-    private final Button add, explore, vr;
+    private final Button add, explore, vr, reorder;
     private File[] entries = {};
     private CylinderView cylinder;
     private boolean busy;
@@ -37,7 +37,7 @@ final class PhotoLibrary implements AutoCloseable {
     private final PrivateStore vault;
     private final LinearLayout navigation;
     private final Button poolButton, select, newPool, studioButton;
-    private final Set<String> selected = new HashSet<>();
+    private final Set<String> selected = new LinkedHashSet<>();
     private final Set<Dialog> dialogs = new HashSet<>();
     private Pools pools = new Pools();
     private String pool;
@@ -155,6 +155,7 @@ final class PhotoLibrary implements AutoCloseable {
     }
 
     private void selectionControls(GridView grid) {
+        reorder.setVisibility(View.GONE);
         selecting = true;
         select.setText("Cancel");
         poolButton.setEnabled(false);
@@ -198,7 +199,7 @@ final class PhotoLibrary implements AutoCloseable {
                         return;
                     }
                     if (preview != null) preview.dismiss();
-                    Set<String> ids = new HashSet<>();
+                    Set<String> ids = new LinkedHashSet<>();
                     for (File item : targets) ids.add(item.getName());
                     update(() -> pools.remove(pool,ids));
                 }).setNegativeButton("Cancel",null).create());
@@ -263,7 +264,12 @@ final class PhotoLibrary implements AutoCloseable {
         panel.addView(navigation);
         detail = label("", 14);
         detail.setPadding(0, dp(6), 0, dp(16));
-        panel.addView(detail);
+        LinearLayout summary=new LinearLayout(host);
+        summary.setGravity(Gravity.CENTER_VERTICAL);
+        summary.addView(detail,new LinearLayout.LayoutParams(0,-2,1));
+        reorder=button("Reorder",v -> new PoolOrder().open());
+        summary.addView(reorder);
+        panel.addView(summary);
         body = new FrameLayout(host);
         panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         actions = new LinearLayout(host);
@@ -295,6 +301,104 @@ final class PhotoLibrary implements AutoCloseable {
         refresh();
     }
 
+    private void row(LinearLayout panel,Button... buttons) {
+        LinearLayout line=new LinearLayout(host);
+        for (Button button : buttons) {
+            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-2,1);
+            if (line.getChildCount()>0) size.leftMargin=dp(6);
+            line.addView(button,size);
+        }
+        panel.addView(line);
+    }
+
+    private final class PoolOrder {
+        private final File[] draft=entries.clone();
+        private final Dialog dialog=new Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        private final TextView hint=label("",15);
+        private int picked=-1, hover=-1;
+        private final GridView grid=mediaGrid(draft,vault,
+                file -> (picked>=0 && draft[picked]==file) || (hover>=0 && draft[hover]==file));
+        private final Button first=button("First",v -> move(0));
+        private final Button last=button("Last",v -> move(draft.length-1));
+        private final Button save=button("Save",v -> {
+            dialog.dismiss();
+            update(() -> pools.reorder(pool,draft));
+        });
+
+        void open() {
+            LinearLayout panel=new LinearLayout(host);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackgroundColor(0xff10131b);
+            panel.setFitsSystemWindows(true);
+            panel.setPadding(dp(14),dp(18),dp(14),dp(14));
+            TextView heading=label("Reorder "+pool,22);
+            heading.setSingleLine();
+            heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            panel.addView(heading);
+            hint.setPadding(0,dp(12),0,dp(12));
+            hint.setMinLines(2);
+            panel.addView(hint);
+            panel.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
+            row(panel,button("Cancel",v -> dialog.dismiss()),first,last,save);
+            save.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff5453bc));
+            grid.setOnItemClickListener((parent,v,i,id) -> {
+                if (picked<0) selectItem(i);
+                else move(i);
+            });
+            grid.setOnItemLongClickListener((parent,v,i,id) -> {
+                selectItem(i);
+                v.startDragAndDrop(android.content.ClipData.newPlainText("Move",""),
+                        new View.DragShadowBuilder(v),this,0);
+                return true;
+            });
+            grid.setOnDragListener((v,event) -> {
+                if (event.getLocalState()!=this) return false;
+                int x=(int)event.getX(),y=(int)event.getY();
+                switch (event.getAction()) {
+                    case DragEvent.ACTION_DRAG_LOCATION:
+                        int target=grid.pointToPosition(x,y);
+                        if (target!=hover) {
+                            hover=target;
+                            grid.invalidateViews();
+                        }
+                        break;
+                    case DragEvent.ACTION_DROP:
+                        move(grid.pointToPosition(x,y));
+                        break;
+                    case DragEvent.ACTION_DRAG_ENDED:
+                        selectItem(-1);
+                        break;
+                }
+                return true;
+            });
+            selectItem(-1);
+            dialog.setContentView(panel);
+            show(dialog);
+        }
+
+        private void selectItem(int position) {
+            hover=-1;
+            picked=position;
+            hint.setText(picked<0 ? "Hold and drag, or tap an item and then its new position."
+                    : "Moving item "+(picked+1)+" of "+draft.length+". Tap its new position.");
+            first.setEnabled(picked>0);
+            last.setEnabled(picked>=0 && picked<draft.length-1);
+            save.setEnabled(!Arrays.equals(draft,entries));
+            save.setAlpha(save.isEnabled() ? 1f : .5f);
+            grid.invalidateViews();
+        }
+
+        private void move(int target) {
+            if (picked>=0 && target>=0 && picked!=target) {
+                Pools.move(draft,picked,target);
+                ((BaseAdapter)grid.getAdapter()).notifyDataSetChanged();
+                if (target<grid.getFirstVisiblePosition() || target>grid.getLastVisiblePosition())
+                    grid.setSelection(target);
+            }
+            selectItem(-1);
+        }
+    }
+
     private final class PoolPicker {
         private final PoolImport available=new PoolImport(vault!=null,BatchStore.importedImages(host),
                 vault==null ? new File[0] : vault.entries(),entries);
@@ -302,6 +406,11 @@ final class PhotoLibrary implements AutoCloseable {
         private final Dialog dialog=new Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen);
         private final FrameLayout content=new FrameLayout(host);
         private final TextView info=label("",14);
+        private final Switch onlyFree=new Switch(host);
+        private final android.content.SharedPreferences settings=host.getSharedPreferences(
+                "pool-picker",android.content.Context.MODE_PRIVATE);
+        private final String preference=vault==null ? "public-only-unpooled" : "private-only-unpooled";
+        private Set<File> free;
         private final Button publicTab=button("Public",v -> browse(false));
         private final Button privateTab=button("Private",v -> browse(true));
         private final Button all=button("Select all",v -> toggleAll());
@@ -312,16 +421,6 @@ final class PhotoLibrary implements AutoCloseable {
         });
         private File[] visible;
         private GridView grid;
-
-        private void row(LinearLayout panel,Button... buttons) {
-            LinearLayout line=new LinearLayout(host);
-            for (Button button : buttons) {
-                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-2,1);
-                if (line.getChildCount()>0) size.leftMargin=dp(6);
-                line.addView(button,size);
-            }
-            panel.addView(line);
-        }
 
         void open() {
             LinearLayout panel=new LinearLayout(host);
@@ -337,6 +436,15 @@ final class PhotoLibrary implements AutoCloseable {
             if (vault!=null) row(panel,privateTab,publicTab);
             info.setPadding(0,dp(10),0,dp(10));
             panel.addView(info);
+            onlyFree.setText("Only unpooled");
+            onlyFree.setTextColor(Color.WHITE);
+            onlyFree.setMinHeight(dp(48));
+            onlyFree.setChecked(settings.getBoolean(preference,false));
+            onlyFree.setOnCheckedChangeListener((v,enabled) -> {
+                settings.edit().putBoolean(preference,enabled).apply();
+                browse(privateTab.isSelected());
+            });
+            panel.addView(onlyFree);
             panel.addView(content,new LinearLayout.LayoutParams(-1,0,1));
             row(panel,button("Cancel",v -> dialog.dismiss()),all,device,submit);
             dialog.setContentView(panel);
@@ -346,6 +454,13 @@ final class PhotoLibrary implements AutoCloseable {
 
         private void browse(boolean fromPrivate) {
             visible=available.items(fromPrivate);
+            if (onlyFree.isChecked()) {
+                if (free==null) free=unpooledItems();
+                int previous=chosen.size();
+                chosen.retainAll(free);
+                if (chosen.size()!=previous) message("Deselected items already in a pool");
+                visible=Arrays.stream(visible).filter(free::contains).toArray(File[]::new);
+            }
             publicTab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(fromPrivate ? 0xff303849 : 0xff5453bc));
             privateTab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(fromPrivate ? 0xff5453bc : 0xff303849));
             publicTab.setSelected(!fromPrivate);
@@ -361,11 +476,26 @@ final class PhotoLibrary implements AutoCloseable {
                 updateSelection();
             });
             if (visible.length==0) {
-                TextView empty=label("No more items to add from this gallery.",16);
+                TextView empty=label(onlyFree.isChecked() ? "No unpooled items here. Turn off Only unpooled to see more."
+                        : "No more items to add from this gallery.",16);
                 empty.setGravity(Gravity.CENTER);
                 content.addView(empty);
             } else content.addView(grid);
             updateSelection();
+        }
+
+        private Set<File> unpooledItems() {
+            Set<File> result=new HashSet<>();
+            Collections.addAll(result,available.unpooled(vault!=null,pools.assignedIds()));
+            if (vault!=null) {
+                try {
+                    Pools publicPools=index().exists() ? Pools.decode(new android.util.AtomicFile(index()).readFully()) : new Pools();
+                    Collections.addAll(result,available.unpooled(false,publicPools.assignedIds()));
+                } catch (java.io.IOException e) {
+                    message("Couldn’t check public pools. Turn off Only unpooled to see public items.");
+                }
+            }
+            return result;
         }
 
         private void toggleAll() {
@@ -390,7 +520,7 @@ final class PhotoLibrary implements AutoCloseable {
             dialog.dismiss();
             String destination=pool;
             change(() -> {
-                Set<String> ids=new HashSet<>();
+                Set<String> ids=new LinkedHashSet<>();
                 int done=0;
                 try {
                     for (File file : chosen) {
@@ -480,6 +610,7 @@ final class PhotoLibrary implements AutoCloseable {
         poolButton.setEnabled(!poolError);
         poolButton.setText((pool == null ? "Pools · All photos" : pool) + "  ▾");
         entries = pools.filter(pool,vault == null ? BatchStore.importedImages(host) : vault.entries());
+        reorder.setVisibility(pool!=null && entries.length>1 && !poolError ? View.VISIBLE : View.GONE);
         select.setText("Select");
         select.setEnabled(!poolError && entries.length > 0);
         cylinder = null;
@@ -828,7 +959,7 @@ final class PhotoLibrary implements AutoCloseable {
                 picked.add(data.getClipData().getItemAt(i).getUri());
         } else if (data.getData()!=null) picked.add(data.getData());
         change(() -> {
-            Set<String> ids = new HashSet<>();
+            Set<String> ids = new LinkedHashSet<>();
             java.util.function.IntConsumer progress = n -> host.runOnUiThread(() -> {
                 if (!closed) detail.setText("Adding media  " + n + "%");
             });
@@ -855,6 +986,7 @@ final class PhotoLibrary implements AutoCloseable {
     private interface Change { void run() throws Exception; }
     private void change(Change operation) {
         busy = true;
+        reorder.setVisibility(View.GONE);
         navigation.setVisibility(View.GONE);
         actions.setVisibility(View.INVISIBLE);
         io.execute(() -> {
@@ -883,6 +1015,7 @@ final class PhotoLibrary implements AutoCloseable {
     private LinearLayout studioPage(String heading, String hint) {
         studio=true;
         cylinder=null;
+        reorder.setVisibility(View.GONE);
         navigation.setVisibility(View.GONE);
         footer.setVisibility(View.GONE);
         title.setText(heading);
@@ -1064,6 +1197,7 @@ final class PhotoLibrary implements AutoCloseable {
     }
 
     private void viewCylinder(File[] media,Pools.Cylinder design,String name) {
+        reorder.setVisibility(View.GONE);
         navigation.setVisibility(View.GONE);
         footer.setVisibility(View.GONE);
         title.setText(design==null ? "Explore" : name==null ? "Preview" : name);
@@ -1071,8 +1205,8 @@ final class PhotoLibrary implements AutoCloseable {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail.setText("Drag to look around  ·  Pinch to zoom  ·  Tap to open");
         body.removeAllViews();
-        File[] tiles=design==null ? BatchStore.sphereTiles(host,media) :
-                BatchStore.sphereTiles(media,design.repeats);
+        int repeats=design==null ? BatchStore.galleryMultiplier(host) : design.repeats;
+        File[] tiles=BatchStore.sphereTiles(media,repeats,pools.usesOrder(pool,design));
         cylinder=new CylinderView(host,tiles,this::preview,this::decode,vault,design);
         body.addView(cylinder);
         Button center=button("Recenter",v -> cylinder.reset());

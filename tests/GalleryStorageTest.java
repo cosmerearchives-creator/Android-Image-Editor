@@ -44,8 +44,56 @@ public final class GalleryStorageTest {
         System.out.println("Public and private pool picker checks passed");
     }
 
+    private static void organizePools() throws Exception {
+        File a=new File("a"),b=new File("b"),c=new File("c"),d=new File("d");
+        File[] all={a,b,c,d};
+        Pools groups=new Pools();
+        groups.add("A",List.of("c","b","a"));
+        groups.add("B",List.of("a","b"));
+        groups=Pools.decode(groups.encode());
+        File[] draft=groups.filter("A",all);
+        if (!Arrays.equals(draft,new File[]{a,b,c})) throw new AssertionError("Legacy order changed");
+        Pools.move(draft,2,0);
+        Pools.move(draft,1,2);
+        if (!Arrays.equals(draft,new File[]{c,b,a}) || groups.filter("A",all)[0]!=a)
+            throw new AssertionError("Draft moves");
+        groups.reorder("A",draft);
+        groups=Pools.decode(groups.encode());
+        if (!groups.usesOrder("A",null) || groups.usesOrder("B",null) ||
+                !Arrays.equals(groups.filter("A",all),draft) || groups.filter("B",all)[0]!=a)
+            throw new AssertionError("Pool order isolation");
+        PoolImport pub=new PoolImport(false,all,new File[0],groups.filter("B",all));
+        if (!Arrays.equals(pub.unpooled(false,groups.assignedIds()),new File[]{d}) ||
+                !Arrays.equals(pub.items(false),new File[]{c,d})) throw new AssertionError("All pool exclusion");
+        File secret=new File("vault/d");
+        Pools privateGroups=new Pools();
+        privateGroups.add("A",List.of("d"));
+        PoolImport priv=new PoolImport(true,all,new File[]{secret},new File[0]);
+        if (priv.unpooled(true,privateGroups.assignedIds()).length!=0 ||
+                !Arrays.equals(priv.unpooled(false,groups.assignedIds()),new File[]{d}))
+            throw new AssertionError("Source galleries crossed");
+        groups.add("A",List.of("b","d"));
+        Pools.Cylinder design=new Pools.Cylinder();
+        design.sources.addAll(List.of("A","B"));
+        groups.cylinders.put("Show",design);
+        groups.rename("A","Renamed");
+        SecretKey key=KeyGenerator.getInstance("AES").generateKey();
+        groups=Pools.decode(VaultCipher.open(key,"pools",VaultCipher.seal(key,"pools",groups.encode())));
+        design=groups.cylinders.get("Show");
+        if (!groups.usesOrder(null,design) || !Arrays.equals(groups.resolve(design,all),new File[]{c,b,a,d}))
+            throw new AssertionError("Encrypted cylinder order");
+        groups.remove("Renamed",List.of("c","a"));
+        if (groups.assignedIds().contains("c") || !groups.assignedIds().contains("a"))
+            throw new AssertionError("Membership after removal");
+        groups.delete("Renamed");
+        groups.add("Renamed",List.of("a"));
+        if (groups.usesOrder("Renamed",null)) throw new AssertionError("Stale order");
+        System.out.println("Unpooled filters and custom pool order passed");
+    }
+
     public static void main(String[] args) throws Exception {
         poolPicker();
+        organizePools();
         File[] all = {new File("one"),new File("two"),new File("three")};
         Pools groups = new Pools();
         groups.add("Shoot 1", List.of("one","two","one"));
