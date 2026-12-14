@@ -1,0 +1,27 @@
+# Gallery device checks
+
+Use the ARM64 preview APK on Android 9 or later. Gallery Preview uses a separate package and starts with an empty library. No migration or uninstall is needed. The release build keeps the existing package and requires the original signing key for in-place updates.
+
+## Phone
+
+1. Launch offline and check for one launcher icon and an empty library. Cancel the system photo picker once.
+2. Add portrait and landscape images in one selection. Pick the same images again and verify the count stays the same.
+3. Tap Explore. Drag horizontally through a full turn, pinch in and out, then tap an off-center photo. Check that the correct photo opens. Close the preview.
+4. Add enough photos for multiple rows. Drag vertically and check that the upper and lower edges contain no extra photos. Rotate the device, then recenter.
+5. Remove a photo from its preview. Verify it disappears from the grid and cylinder after relaunch and remains in the system photo app.
+
+## Quest
+
+1. Start the immersive activity. Check that it opens the gallery menu directly and no creator controls appear.
+2. Add media, enter the gallery, turn your head, and test both thumbsticks. Click the right thumbstick to return.
+3. Change spacing and density, reopen the gallery, then save and reopen a snapshot. Check a looping video and ZIP import.
+4. On an upgrade signed with the original key, verify that existing gallery copies and saved cylinders remain available.
+
+## Pools and private storage
+
+1. In Public, import several photos. Use Select, choose two, and tap Add to pool → New pool. Name it Photoshoot 1. Repeat for Photoshoot 2 with one overlapping photo. Verify each Explore view contains its own photos.
+2. Remove the shared photo using Select → Remove inside one pool. Verify it remains in the other pool and All photos. Rename and delete a pool. Relaunch and verify persistence.
+3. Create a private gallery with no device screen lock. Check mismatched confirmation, a wrong PIN and a correct passphrase. Upgrade a legacy preview, cancel transfer, then authenticate and verify existing photos and pools after transfer.
+4. In Private, import photos and authenticate again after returning from the picker. Verify the originals still exist, and private copies never appear in the public grid, VR library, or public exports. Create a private pool with the same name as a public one and verify isolation.
+5. Test home, screen off and app switching from the grid, preview, pool dialogs and cylinder. Check that screenshots and recent task previews hide private content and authentication is required to return. Check that removing the app or forgetting the gallery password is explained before import.
+6. Open a public pool on Quest through Library and Pools. Switch to a second pool, then All photos. Check video and photo positions and that no previous atlas appears.

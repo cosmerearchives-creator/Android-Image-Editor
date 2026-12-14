@@ -1,8 +1,18 @@
 # Android Image Editor
 
-This native Java Android application contains the updater milestone. It supports Android 9 and later and uses the application ID `com.cosmerearchives.androidimageeditor`.
+This Android 9+ gallery keeps the application ID `com.cosmerearchives.androidimageeditor`. The standard launcher opens My gallery. Choose **+ Photos** to import copies, tap a thumbnail to view or remove it, or choose **Explore** to stand inside the cylinder. Drag to turn or move vertically, pinch to zoom, and tap a photo to open it. **Recenter** restores the initial view.
+
+Quest opens the VR gallery menu. Choose **Enter Gallery** to view the same local collection. Click the right thumbstick to return. Phone and headset installations store their own copies. The former creator and project screens have been removed. Previous project files are left untouched.
 
 GitHub's public latest stable release endpoint is checked at launch and through **Check for Updates**. The app downloads the versioned APK, checks its byte count and SHA-256 digest, then checks its package name, version and signing certificate before passing it to Android's installer. Android asks the user to approve installation. The app uses the same package ID and signing certificate to update in place.
+
+## Galleries and pools
+
+Public means accessible without a prompt in this app. Private uses an independent gallery PIN or passphrase of at least eight characters. Each gallery has its own All photos collection. Tap **Select**, choose photos, then **Add to pool** to assign photos to an existing or new pool. Use the pool dropdown to switch, rename, or delete pools. Use **Select → Remove** to remove memberships. Removing a gallery copy from the full-screen preview removes it from every pool in that gallery.
+
+Private photos and the private pool index are AES-256-GCM encrypted in app-only storage excluded from Android backup. A randomly salted PBKDF2-HMAC-SHA256 key (600,000 iterations) protects the gallery key. Older preview galleries require one device unlock to transfer their existing key. Leaving the private activity clears the session and returning from the system picker requires authentication again. Private Explore uses the touch viewer only. Quest VR and exports use public media only.
+
+Imports create local viewing copies up to 2048 pixels on the longest side. The original files are unchanged. Private copies are lost after uninstall, clearing app data or forgetting the gallery password. There is no password reset. Keep separate backups of originals.
 
 ## Build and test
 

@@ -24,6 +24,7 @@ public final class MainActivity extends Activity {
     private Button check;
     private PackageInfo installed;
     private File pending;
+    private PhotoLibrary library;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -36,45 +37,31 @@ public final class MainActivity extends Activity {
 
         var panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
+        int padding = Math.round(16 * getResources().getDisplayMetrics().density);
         panel.setPadding(padding, padding, padding, padding);
         panel.setOnApplyWindowInsetsListener((view, insets) -> {
-            var bars = insets.getSystemWindowInsets();
-            view.setPadding(padding + bars.left, padding + bars.top,
-                    padding + bars.right, padding + bars.bottom);
+
+            view.setPadding(padding + insets.getSystemWindowInsetLeft(), padding + insets.getSystemWindowInsetTop(),
+                    padding + insets.getSystemWindowInsetRight(), padding + insets.getSystemWindowInsetBottom());
             return insets;
         });
 
-        var title = new TextView(this);
-        title.setText("Android Image Editor");
-        title.setTextSize(28);
-        panel.addView(title);
-        var version = new TextView(this);
-        version.setText("Installed version " + installed.versionName);
-        panel.addView(version);
-        if (installed.getLongVersionCode() >= 1001) {
-            var milestone = new TextView(this);
-            milestone.setText("Updater test build");
-            panel.addView(milestone);
-        }
-        status = new TextView(this);
+        library = new PhotoLibrary(this, panel);
+        status = library.label("", 12);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        panel.addView(status);
-        check = new Button(this);
-        check.setText("Check for Updates");
-        check.setOnClickListener(view -> checkForUpdates());
-        panel.addView(check);
-        Button enterVr = new Button(this);
-        enterVr.setText("Enter Quest VR (prototype)");
-        enterVr.setOnClickListener(view -> {
-            startActivity(new Intent(this, VrActivity.class));
-            // Do not leave the flat launcher underneath the immersive activity:
-            // some Quest OS builds reveal it when the Android image picker closes.
-            finish();
-        });
-        panel.addView(enterVr);
+        status.setMaxLines(2);
+        check = library.button("Updates · " + installed.versionName, v -> checkForUpdates());
+        library.footer.addView(check);
+        library.footer.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         setContentView(panel);
-        checkForUpdates();
+        if (getPackageName().endsWith(".preview")) {
+            check.setVisibility(View.GONE);
+            status.setText("Preview build · " + installed.versionName);
+        } else checkForUpdates();
+    }
+
+    @Override public void onBackPressed() {
+        if (!library.back()) super.onBackPressed();
     }
 
     private void checkForUpdates() {
@@ -130,6 +117,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PhotoLibrary.PICK && result == RESULT_OK && data != null) library.add(data);
         if (request != INSTALL_PERMISSION || pending == null) return;
         if (getPackageManager().canRequestPackageInstalls()) {
             requestInstallation();
@@ -145,6 +133,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        library.close();
         worker.shutdownNow();
         super.onDestroy();
     }

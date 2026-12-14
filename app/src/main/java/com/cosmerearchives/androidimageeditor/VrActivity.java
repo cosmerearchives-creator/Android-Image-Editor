@@ -18,9 +18,22 @@ import java.io.IOException;
 
 /** Native OpenXR renderer with system image picker for local, offline VR viewing. */
 public final class VrActivity extends Activity {
+    private String pool;
+    private Pools groups = new Pools();
+
+    public int poolActive() { return inPool() ? 1 : 0; }
+    boolean inPool() { return pool != null; }
+    File[] filterPool(File[] files) { return groups.filter(pool, files); }
+
+    public void openLibrary() {
+        runOnUiThread(() -> {
+            if (batchBusy.get()) return;
+            startActivity(new Intent(this, MainActivity.class));
+            finish();
+        });
+    }
+
     private static final String TAG = "ImageEditorXR";
-    private static final int PICK_IMAGE = 7;
-    private static final int ADD_COLLAGE_IMAGE = 9;
     private static final int BATCH_PICK = 10;
     private static final int BATCH_ZIP = 14;
     private final GalleryVideoPlayer galleryVideos=new GalleryVideoPlayer();
@@ -45,27 +58,8 @@ public final class VrActivity extends Activity {
 
     private native void runNative();
     private native void requestNativeStop();
-    private native void notifyImageChanged();
-    private native void notifyDepthChanged();
-    private native void reportAiDepthStatus(int state,int progress);
-    private native void reportAiSegmentStatus(int state,int progress);
     private native void reportBatchStatus(int state,int progress,int count);
     private native void notifyBatchGalleryReady(int mode);
-    private native void submitAiSelectionMask(byte[] mask);
-    private final java.util.concurrent.atomic.AtomicBoolean aiCancel =
-        new java.util.concurrent.atomic.AtomicBoolean(false);
-    private final java.util.concurrent.atomic.AtomicBoolean aiRunning =
-        new java.util.concurrent.atomic.AtomicBoolean(false);
-    private final java.util.concurrent.ExecutorService aiWorker =
-        java.util.concurrent.Executors.newSingleThreadExecutor();
-    private final java.util.concurrent.atomic.AtomicBoolean segmentCancel =
-        new java.util.concurrent.atomic.AtomicBoolean(false);
-    private final java.util.concurrent.atomic.AtomicBoolean segmentRunning =
-        new java.util.concurrent.atomic.AtomicBoolean(false);
-    private final java.util.concurrent.ExecutorService segmentWorker =
-        java.util.concurrent.Executors.newSingleThreadExecutor();
-    private final java.util.concurrent.atomic.AtomicLong imageGeneration =
-        new java.util.concurrent.atomic.AtomicLong();
     private final ExecutorService batchWorker=Executors.newSingleThreadExecutor();
     private final AtomicBoolean batchBusy=new AtomicBoolean(false);
     private final AtomicBoolean batchCancel=new AtomicBoolean(false);
@@ -147,7 +141,7 @@ public final class VrActivity extends Activity {
     @SuppressWarnings("unused")
     public void requestSaveCylinder(int theme){
         if(!batchBusy.compareAndSet(false,true))return;
-        int count=BatchStore.count(getApplicationContext());
+        int count=BatchStore.count(VrActivity.this);
         if(count==0){
             batchBusy.set(false);
             reportBatchStatus(6,0,0);
@@ -158,9 +152,9 @@ public final class VrActivity extends Activity {
         reportBatchStatus(3,0,count);
         batchWorker.execute(()->{
             try{
-                BatchStore.build(getApplicationContext(),true,
+                BatchStore.build(VrActivity.this,true,
                     p->reportBatchStatus(3,p,count));
-                String saved=BatchStore.saveCylinder(getApplicationContext(),theme);
+                String saved=BatchStore.saveCylinder(VrActivity.this,theme);
                 reportBatchStatus(4,100,count);
                 runOnUiThread(()->Toast.makeText(this,
                     "Cylinder saved: "+saved,Toast.LENGTH_LONG).show());
@@ -440,6 +434,7 @@ public final class VrActivity extends Activity {
      */
     @SuppressWarnings("unused")
     public void requestResetGallery(){
+        if (inPool()) { openLibrary(); return; }
         if(!batchBusy.compareAndSet(false,true)){
             runOnUiThread(()->Toast.makeText(this,"A gallery operation is still running",Toast.LENGTH_SHORT).show());
             return;
@@ -447,14 +442,15 @@ public final class VrActivity extends Activity {
         batchWorker.execute(()->{
             try{
                 BatchStore.resetGallery(getApplicationContext());
+                new android.util.AtomicFile(new File(getFilesDir(),"public-pools")).delete();
                 activeSavedCylinder=-1;
                 reportBatchStatus(0,0,0);
                 runOnUiThread(()->Toast.makeText(this,
-                    "Gallery cleared. Your original photos and saved projects are safe.",
+                    "Gallery cleared. Your original photos and saved galleries are safe.",
                     Toast.LENGTH_LONG).show());
             }catch(Exception error){
                 Log.e(TAG,"Gallery reset failed",error);
-                reportBatchStatus(6,0,BatchStore.count(getApplicationContext()));
+                reportBatchStatus(6,0,BatchStore.count(VrActivity.this));
                 runOnUiThread(()->Toast.makeText(this,
                     "Could not clear gallery: "+error.getMessage(),Toast.LENGTH_LONG).show());
             }finally{batchBusy.set(false);}
@@ -462,6 +458,7 @@ public final class VrActivity extends Activity {
     }
     @SuppressWarnings("unused")
     public void requestZipGalleryImport(){
+        if (inPool()) { openLibrary(); return; }
         runOnUiThread(()->{
             try{
                 Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -478,6 +475,7 @@ public final class VrActivity extends Activity {
     }
     @SuppressWarnings("unused")
     public void requestBatchImport(){
+        if (inPool()) { openLibrary(); return; }
         // Use the same headset-compatible system document picker as single-image
         // import. The older custom AlertDialog could open behind the XR layer.
         runOnUiThread(()->{
@@ -680,43 +678,23 @@ public final class VrActivity extends Activity {
                         java.util.Collections.singletonList(uri),batchCancel,p->{});
                     reportBatchStatus(1,(i+1)*100/picked.size(),picked.size());
                 }
-                reportBatchStatus(8,100,BatchStore.count(getApplicationContext()));
+                reportBatchStatus(8,100,BatchStore.count(VrActivity.this));
+                final int imported=added;
                 runOnUiThread(()->Toast.makeText(this,
-                    added+" media added, "+(picked.size()-added)+" already imported (skipped)",
+                    imported+" media added, "+(picked.size()-imported)+" already imported (skipped)",
                     Toast.LENGTH_LONG).show());
             }catch(Exception e){
                 Log.e(TAG,"Bulk import failed",e);
-                reportBatchStatus(6,0,BatchStore.count(getApplicationContext()));
+                reportBatchStatus(6,0,BatchStore.count(VrActivity.this));
                 runOnUiThread(()->Toast.makeText(this,
                     "Bulk import stopped: "+e.getMessage(),Toast.LENGTH_LONG).show());
             }finally{batchBusy.set(false);}
         });
     }
     @SuppressWarnings("unused")
-    public void requestBatchConvert(){
-        if(!batchBusy.compareAndSet(false,true))return;
-        batchCancel.set(false);
-        reportBatchStatus(2,0,BatchStore.count(getApplicationContext()));
-        batchWorker.execute(()->{
-            try{
-                BatchStore.convertMissing(getApplicationContext(),batchCancel,
-                    p->reportBatchStatus(2,p,BatchStore.count(getApplicationContext())));
-                reportBatchStatus(4,100,BatchStore.count(getApplicationContext()));
-                runOnUiThread(()->Toast.makeText(this,
-                    "Bulk AI conversion cached",Toast.LENGTH_LONG).show());
-            }catch(Exception e){
-                Log.e(TAG,"Bulk AI conversion failed",e);
-                reportBatchStatus(6,0,BatchStore.count(getApplicationContext()));
-                runOnUiThread(()->Toast.makeText(this,
-                    "Bulk conversion stopped: "+e.getMessage(),Toast.LENGTH_LONG).show());
-            }finally{batchBusy.set(false);}
-        });
-    }
-    /** Mode 1: zoomable wall; mode 2: viewer-centered panorama. */
-    @SuppressWarnings("unused")
     public void requestBatchView(int mode,boolean confirmed){
         if(mode!=1&&mode!=2)return;
-        int count=BatchStore.count(getApplicationContext());
+        int count=BatchStore.count(VrActivity.this);
         if(count==0){
             reportBatchStatus(6,0,0);return;
         }
@@ -728,7 +706,7 @@ public final class VrActivity extends Activity {
         reportBatchStatus(3,0,count);
         batchWorker.execute(()->{
             try{
-                BatchStore.build(getApplicationContext(),mode==2,
+                BatchStore.build(VrActivity.this,mode==2,
                     p->reportBatchStatus(3,p,count));
                 reportBatchStatus(4,100,count);
                 notifyBatchGalleryReady(mode);
@@ -747,7 +725,7 @@ public final class VrActivity extends Activity {
     @SuppressWarnings("unused")
     public void requestBatchExport(boolean spherical){
         if(!batchBusy.compareAndSet(false,true))return;
-        int count=BatchStore.count(getApplicationContext());
+        int count=BatchStore.count(VrActivity.this);
         if(count==0){batchBusy.set(false);reportBatchStatus(6,0,0);return;}
         reportBatchStatus(3,0,count);
         batchWorker.execute(()->{
@@ -755,7 +733,7 @@ public final class VrActivity extends Activity {
                 File output=spherical?BatchStore.sphere(getApplicationContext()):
                                       BatchStore.wall(getApplicationContext());
                 if(!output.isFile())
-                    BatchStore.build(getApplicationContext(),spherical,
+                    BatchStore.build(VrActivity.this,spherical,
                         p->reportBatchStatus(3,p,count));
                 reportBatchStatus(7,100,count);
                 runOnUiThread(()->{
@@ -780,274 +758,15 @@ public final class VrActivity extends Activity {
     }
     @SuppressWarnings("unused")
     public int[] batchStats(){
-        return new int[]{BatchStore.count(getApplicationContext()),
-                         BatchStore.converted(getApplicationContext())};
+        return new int[]{BatchStore.count(VrActivity.this),
+                         0};
     }
     @SuppressWarnings("unused")
     public int[] batchPixels(boolean spherical,boolean depth){
         if(spherical&&activeSavedCylinder>=0)
             return BatchStore.loadSavedPixels(getApplicationContext(),
                 activeSavedCylinder,depth);
-        return BatchStore.loadPixels(getApplicationContext(),spherical,depth);
-    }
-    @SuppressWarnings("unused")
-    public void requestOpenBatchImage(int index){
-        if(!batchBusy.compareAndSet(false,true))return;
-        batchWorker.execute(()->{
-            try{
-                aiCancel.set(true);segmentCancel.set(true);
-                imageGeneration.incrementAndGet();depthGeneration.incrementAndGet();
-                BatchStore.openImage(getApplicationContext(),index);
-                reportAiDepthStatus(0,0);
-                notifyImageChanged();notifyDepthChanged();notifyProjectListChanged();
-            }catch(Exception e){
-                Log.e(TAG,"Open batch image failed",e);
-                runOnUiThread(()->Toast.makeText(this,
-                    "Could not open batch image",Toast.LENGTH_LONG).show());
-            }finally{batchBusy.set(false);}
-        });
-    }
-
-    /**
-     * Primary one-click workflow: verified on-device depth model, automatic
-     * apply, then verified foreground segmentation. No manual preview step.
-     * Both models remain cached for future offline conversions.
-     */
-    @SuppressWarnings("unused")
-    public void requestAutoConvert() {
-        if(aiRunning.get())return;
-        // A completed AI scan is tied to the actual imported image. Keep it
-        // through reopening projects and style changes; never infer twice
-        // merely because the user selects Inverted or Exaggerated.
-        if(new File(getFilesDir(),"vr_depth_ai_done.flag").isFile()
-           && QuickDepth.available(getApplicationContext())){
-            reportAiDepthStatus(6,100);
-            return;
-        }
-        if(!aiRunning.compareAndSet(false,true))return;
-        aiCancel.set(false);
-        final long depthEpoch=depthGeneration.get();
-        final long imageEpoch=imageGeneration.get();
-        QuickDepth.discardCandidate(getApplicationContext());
-        reportAiDepthStatus(1,0);
-        aiWorker.execute(() -> {
-            try {
-                byte[] estimated=AiDepth.infer(getApplicationContext(),aiCancel,
-                    progress -> reportAiDepthStatus(progress<55?1:2,
-                        Math.min(75,Math.round(progress*.75f))));
-                if(aiCancel.get()||depthEpoch!=depthGeneration.get()||
-                   imageEpoch!=imageGeneration.get()) {
-                    reportAiDepthStatus(5,0);
-                    return;
-                }
-                QuickDepth.saveCandidate(getApplicationContext(),estimated);
-                if(!QuickDepth.applyCandidate(getApplicationContext()))
-                    throw new IOException("Could not apply AI depth map");
-                new File(getFilesDir(),"vr_depth_ai_done.flag").createNewFile();
-                notifyDepthChanged();
-                reportAiDepthStatus(2,80);
-                // A depth result is valuable even if this second model can't
-                // identify a distinct subject. Do not undo successful depth.
-                if(!segmentRunning.compareAndSet(false,true)){
-                    reportAiDepthStatus(7,100);
-                    return;
-                }
-                try {
-                    byte[] subject=AiSegment.infer(getApplicationContext(),aiCancel,
-                        progress -> reportAiDepthStatus(progress<55?2:2,
-                            80+Math.min(20,progress/5)));
-                    if(aiCancel.get()||imageEpoch!=imageGeneration.get()){
-                        reportAiDepthStatus(5,0);
-                        return;
-                    }
-                    submitAiSelectionMask(subject);
-                    reportAiSegmentStatus(3,100);
-                    reportAiDepthStatus(6,100);
-                    runOnUiThread(() -> Toast.makeText(this,
-                        "AI 3D conversion ready",Toast.LENGTH_SHORT).show());
-                }catch(Exception segmentError){
-                    if(aiCancel.get()||imageEpoch!=imageGeneration.get()){
-                        reportAiDepthStatus(5,0);
-                        return;
-                    }
-                    Log.w(TAG,"Auto depth succeeded; subject selection unavailable",
-                        segmentError);
-                    reportAiSegmentStatus(4,0);
-                    reportAiDepthStatus(7,100);
-                    runOnUiThread(() -> Toast.makeText(this,
-                        "AI depth ready; automatic subject selection unavailable",
-                        Toast.LENGTH_LONG).show());
-                }finally {
-                    segmentRunning.set(false);
-                }
-            }catch(Exception error){
-                boolean cancelled=aiCancel.get()||depthEpoch!=depthGeneration.get()||
-                    imageEpoch!=imageGeneration.get();
-                Log.w(TAG,"Automatic 3D conversion stopped",error);
-                reportAiDepthStatus(cancelled?5:4,0);
-                if(!cancelled)runOnUiThread(() -> Toast.makeText(this,
-                    "AI conversion failed: "+error.getMessage(),
-                    Toast.LENGTH_LONG).show());
-            }finally {aiRunning.set(false);}
-        });
-    }
-
-    /** Optional offline-after-download subject segmentation; never replaces depth. */
-    @SuppressWarnings("unused")
-    public void requestAiSubjectSelection() {
-        if(!segmentRunning.compareAndSet(false,true))return;
-        segmentCancel.set(false);
-        final long generation=imageGeneration.get();
-        reportAiSegmentStatus(1,0);
-        segmentWorker.execute(() -> {
-            try {
-                byte[] mask=AiSegment.infer(getApplicationContext(),segmentCancel,
-                    progress -> reportAiSegmentStatus(progress<60?1:2,progress));
-                if(segmentCancel.get()||generation!=imageGeneration.get()){
-                    reportAiSegmentStatus(5,0);
-                    return;
-                }
-                submitAiSelectionMask(mask);
-                reportAiSegmentStatus(3,100);
-                runOnUiThread(() -> Toast.makeText(this,
-                    "AI subject mask ready - refine or return to editor",
-                    Toast.LENGTH_LONG).show());
-            }catch(Exception error){
-                boolean canceled=segmentCancel.get()||
-                    generation!=imageGeneration.get();
-                Log.w(TAG,"AI subject selection failed",error);
-                reportAiSegmentStatus(canceled?5:4,0);
-                if(!canceled)runOnUiThread(() -> Toast.makeText(this,
-                    "AI selection unavailable: "+error.getMessage(),
-                    Toast.LENGTH_LONG).show());
-            }finally{segmentRunning.set(false);}
-        });
-    }
-
-    /** Starts an optional ~27 MB verified model download, then fully local inference. */
-    @SuppressWarnings("unused")
-    public void requestAiDepthConvert() {
-        if(!aiRunning.compareAndSet(false,true))return;
-        aiCancel.set(false);
-        final long generation=depthGeneration.get();
-        QuickDepth.discardCandidate(getApplicationContext());
-        notifyDepthChanged();
-        reportAiDepthStatus(1,0);
-        aiWorker.execute(() -> {
-            try{
-                byte[] preview=AiDepth.infer(getApplicationContext(),aiCancel,
-                    progress -> reportAiDepthStatus(progress<55?1:2,progress));
-                if(aiCancel.get() || generation!=depthGeneration.get()){
-                    QuickDepth.discardCandidate(getApplicationContext());
-                    reportAiDepthStatus(5,0);
-                    return;
-                }
-                QuickDepth.saveCandidate(getApplicationContext(),preview);
-                reportAiDepthStatus(3,100);
-                notifyDepthChanged();
-                runOnUiThread(() -> Toast.makeText(this,
-                    "AI depth preview ready — apply or discard",Toast.LENGTH_LONG).show());
-            }catch(Exception error){
-                boolean canceled=aiCancel.get() || generation!=depthGeneration.get();
-                Log.w(TAG,"AI conversion stopped",error);
-                reportAiDepthStatus(canceled?5:4,0);
-                if(!canceled)runOnUiThread(() -> Toast.makeText(this,
-                    "AI conversion unavailable: "+error.getMessage(),
-                    Toast.LENGTH_LONG).show());
-            }finally{aiRunning.set(false);}
-        });
-    }
-    @SuppressWarnings("unused")
-    public void cancelAiDepthConvert(){
-        aiCancel.set(true);
-        if(!aiRunning.get()){
-            QuickDepth.discardCandidate(getApplicationContext());
-            reportAiDepthStatus(0,0);
-            notifyDepthChanged();
-        } else reportAiDepthStatus(5,0);
-    }
-    @SuppressWarnings("unused")
-    public void applyAiDepthPreview(){
-        if(aiRunning.get())return;
-        depthGeneration.incrementAndGet();
-        try{depthSaver.execute(() -> {
-            try{
-                if(QuickDepth.applyCandidate(getApplicationContext())){
-                    new File(getFilesDir(),"vr_depth_ai_done.flag").createNewFile();
-                    reportAiDepthStatus(0,0);
-                    notifyDepthChanged();
-                    runOnUiThread(() -> Toast.makeText(this,
-                        "AI depth applied",Toast.LENGTH_SHORT).show());
-                }
-            }catch(Exception error){
-                Log.e(TAG,"AI depth apply failed",error);
-                runOnUiThread(() -> Toast.makeText(this,
-                    "Couldn't apply AI preview",Toast.LENGTH_LONG).show());
-            }
-        });}catch(java.util.concurrent.RejectedExecutionException ignored){}
-    }
-
-    private native void notifyProjectListChanged();
-
-    /** Persist the floating controls separately from individual projects. */
-    @SuppressWarnings("unused")
-    public float[] loadFloatingPanelPose(){
-        android.content.SharedPreferences pref=getSharedPreferences("vr_layout",MODE_PRIVATE);
-        return new float[]{
-            pref.getFloat("x",3.4f),pref.getFloat("y",0f),
-            pref.getFloat("z",-1.7f),pref.getFloat("scale",1f)};
-    }
-    @SuppressWarnings("unused")
-    public void saveFloatingPanelPose(float x,float y,float z,float scale){
-        getSharedPreferences("vr_layout",MODE_PRIVATE).edit()
-            .putFloat("x",x).putFloat("y",y).putFloat("z",z)
-            .putFloat("scale",scale).apply();
-    }
-
-
-    /** Used by the VR Projects library. */
-    @SuppressWarnings("unused")
-    public String[] listLocalProjects(){
-        try {return ProjectStore.list(getApplicationContext());}
-        catch(RuntimeException e){Log.e(TAG,"Unable to list projects",e);return new String[0];}
-    }
-
-    /** All writes are serialized with brush-stroke snapshots on the same worker. */
-    @SuppressWarnings("unused")
-    public void requestSaveProject(boolean saveAsNew) {
-        try {depthSaver.execute(() -> {
-            try {
-                ProjectStore.save(getApplicationContext(),saveAsNew);
-                notifyProjectListChanged();
-                runOnUiThread(() -> Toast.makeText(this,"Project saved",Toast.LENGTH_SHORT).show());
-            } catch(Exception e){
-                Log.e(TAG,"Project save failed",e);
-                runOnUiThread(() -> Toast.makeText(this,"Could not save project",Toast.LENGTH_LONG).show());
-            }
-        });} catch(java.util.concurrent.RejectedExecutionException ignored){}
-    }
-
-    @SuppressWarnings("unused")
-    public void requestOpenProject(int index){
-        aiCancel.set(true);
-        segmentCancel.set(true);
-        imageGeneration.incrementAndGet();
-        reportAiSegmentStatus(0,0);
-        depthGeneration.incrementAndGet();
-        try {depthSaver.execute(() -> {
-            try {
-                QuickDepth.discardCandidate(getApplicationContext());
-                reportAiDepthStatus(0,0);
-                ProjectStore.open(getApplicationContext(),index);
-                notifyImageChanged();
-                notifyDepthChanged();
-                notifyProjectListChanged();
-                runOnUiThread(() -> Toast.makeText(this,"Project loaded",Toast.LENGTH_SHORT).show());
-            } catch(Exception e){
-                Log.e(TAG,"Project open failed",e);
-                runOnUiThread(() -> Toast.makeText(this,"Could not open project",Toast.LENGTH_LONG).show());
-            }
-        });} catch(java.util.concurrent.RejectedExecutionException ignored){}
+        return BatchStore.loadPixels(VrActivity.this,spherical,depth);
     }
     private native void reportVrUpdateStatus(int state,int percent);
     private final ExecutorService updateWorker=Executors.newSingleThreadExecutor();
@@ -1057,6 +776,10 @@ public final class VrActivity extends Activity {
     /** Run the original signed GitHub updater directly from the immersive home menu. */
     @SuppressWarnings("unused")
     public void requestVrUpdateCheck() {
+        if (getPackageName().endsWith(".preview")) {
+            runOnUiThread(() -> Toast.makeText(this, "Updates are available in the release build", Toast.LENGTH_SHORT).show());
+            return;
+        }
         if(!updateRunning.compareAndSet(false,true))return;
         reportVrUpdateStatus(1,0);
         updateWorker.execute(() -> {
@@ -1119,71 +842,20 @@ public final class VrActivity extends Activity {
             Toast.makeText(this,"Could not open installer",Toast.LENGTH_LONG).show();
         }
     }
-    // Serialize brush snapshots so an earlier stroke cannot overwrite a newer one.
-    private final java.util.concurrent.ExecutorService depthSaver =
-        java.util.concurrent.Executors.newSingleThreadExecutor();
-
-    private final java.util.concurrent.atomic.AtomicLong depthGeneration =
-        new java.util.concurrent.atomic.AtomicLong();
-
-    /** The XR thread sends a copy at stroke end; saving never blocks rendering. */
-    @SuppressWarnings("unused")
-    public void saveEditedDepth(byte[] gray) {
-        if(gray==null || gray.length!=1024*1024){
-            Log.w(TAG,"Skipping invalid depth snapshot size: "+(gray==null?0:gray.length));
-            return;
-        }
-        final byte[] snapshot=gray.clone();
-        final long expectedGeneration=depthGeneration.get();
-        try {
-            depthSaver.execute(() -> {
-                if(expectedGeneration!=depthGeneration.get())return;
-                try {
-                    QuickDepth.saveEdited(getApplicationContext(),snapshot);
-                    BatchStore.syncActive(getApplicationContext());
-                } catch (IOException | RuntimeException e) {
-                    Log.e(TAG,"Saving corrected depth failed",e);
-                    runOnUiThread(() -> Toast.makeText(this,
-                        "Could not save depth corrections",Toast.LENGTH_LONG).show());
-                }
-            });
-        } catch(java.util.concurrent.RejectedExecutionException ex) {
-            Log.w(TAG,"Depth saver already shut down",ex);
-        }
-    }
-
-    private final java.util.concurrent.atomic.AtomicBoolean converting =
-        new java.util.concurrent.atomic.AtomicBoolean(false);
-
-    /** Runs Quick Convert off the XR/UI threads and reloads the depth texture when done. */
-    @SuppressWarnings("unused")
-    public void requestQuickConvert() {
-        if(!converting.compareAndSet(false,true))return;
-        aiCancel.set(true);
-        depthGeneration.incrementAndGet();
-        QuickDepth.discardCandidate(getApplicationContext());
-        new File(getFilesDir(),"vr_depth_ai_done.flag").delete();
-        reportAiDepthStatus(0,0);
-        new Thread(() -> {
-            try {
-                QuickDepth.convert(getApplicationContext());
-                runOnUiThread(() -> Toast.makeText(this, "Quick depth map saved",
-                        Toast.LENGTH_SHORT).show());
-            } catch (IOException | RuntimeException e) {
-                Log.e(TAG, "Quick Convert failed", e);
-                runOnUiThread(() -> Toast.makeText(this,
-                        "Quick Convert failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
-            } finally {
-                converting.set(false);
-                notifyDepthChanged();
-            }
-        }, "quick-convert").start();
-    }
-
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        pool = getIntent().getStringExtra("pool");
+        if (inPool()) {
+            try {
+                groups = Pools.decode(new android.util.AtomicFile(new File(getFilesDir(),"public-pools")).readFully());
+                if (!groups.names().contains(pool)) throw new IOException();
+            } catch (IOException e) {
+                Toast.makeText(this, "Pool unavailable", Toast.LENGTH_LONG).show();
+                finish();
+                return;
+            }
+        }
         getWindow().getDecorView().setKeepScreenOn(true);
-        reportAiDepthStatus(QuickDepth.hasCandidate(getApplicationContext())?3:0,0);
     }
 
     private void startVrIfNeeded() {
@@ -1197,8 +869,7 @@ public final class VrActivity extends Activity {
             }
             runOnUiThread(() -> {
                 xrThread = null;
-                if (isDestroyed()) depthSaver.shutdown();
-                else if (resumed && restartAfterPause) startVrIfNeeded();
+                if (resumed && restartAfterPause) startVrIfNeeded();
             });
         }, "image-editor-openxr");
         xrThread.start();
@@ -1220,57 +891,11 @@ public final class VrActivity extends Activity {
     @Override protected void onDestroy() {
         resumed = false;
         requestNativeStop();
-        if(xrThread==null)depthSaver.shutdown();
         updateWorker.shutdownNow();
-        aiCancel.set(true);
-        aiWorker.shutdownNow();
-        segmentCancel.set(true);
-        segmentWorker.shutdownNow();
         batchCancel.set(true);
         batchWorker.shutdownNow();
         pickerThumbnails.shutdownNow();
         super.onDestroy();
-    }
-
-    /** Invoked via JNI from OpenXR when Import Image is selected. */
-    @SuppressWarnings("unused")
-    public void requestImageImport() {
-        runOnUiThread(() -> {
-            try {
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("image/*");
-                startActivityForResult(intent, PICK_IMAGE);
-            } catch (RuntimeException error) {
-                Toast.makeText(this, "No compatible image picker found", Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    @SuppressWarnings("unused")
-    public void requestAddCollageImage() {
-        runOnUiThread(() -> {
-            Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
-            startActivityForResult(intent,ADD_COLLAGE_IMAGE);
-        });
-    }
-
-    @SuppressWarnings("unused")
-    public int[] collageStatus(){return CollageStore.status(getApplicationContext());}
-
-    @SuppressWarnings("unused")
-    public void editCollage(int operation) {
-        new Thread(() -> {
-            try {
-                CollageStore.edit(getApplicationContext(),operation);
-                notifyImageChanged();
-            } catch(Exception e) {
-                Log.e(TAG,"Collage edit failed",e);
-                runOnUiThread(() -> Toast.makeText(this,"Collage: "+e.getMessage(),
-                    Toast.LENGTH_LONG).show());
-            }
-        },"collage-edit").start();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -1283,7 +908,7 @@ public final class VrActivity extends Activity {
         if(request==EXPORT_WALL||request==EXPORT_SPHERE){
             if(result!=RESULT_OK||data==null||data.getData()==null){
                 batchBusy.set(false);
-                reportBatchStatus(0,0,BatchStore.count(getApplicationContext()));
+                reportBatchStatus(0,0,BatchStore.count(VrActivity.this));
                 return;
             }
             final Uri target=data.getData();
@@ -1291,15 +916,15 @@ public final class VrActivity extends Activity {
             batchWorker.execute(()->{
                 try(java.io.OutputStream out=getContentResolver().openOutputStream(target)){
                     if(out==null)throw new IOException("Cannot write export");
-                    BatchStore.copyTo(getApplicationContext(),spherical,out,
+                    BatchStore.copyTo(VrActivity.this,spherical,out,
                         progress->reportBatchStatus(7,progress,
-                            BatchStore.count(getApplicationContext())));
-                    reportBatchStatus(4,100,BatchStore.count(getApplicationContext()));
+                            BatchStore.count(VrActivity.this)));
+                    reportBatchStatus(4,100,BatchStore.count(VrActivity.this));
                     runOnUiThread(()->Toast.makeText(this,
                         "Gallery PNG exported",Toast.LENGTH_LONG).show());
                 }catch(Exception e){
                     Log.e(TAG,"Bulk export failed",e);
-                    reportBatchStatus(6,0,BatchStore.count(getApplicationContext()));
+                    reportBatchStatus(6,0,BatchStore.count(VrActivity.this));
                 }finally{batchBusy.set(false);}
             });
             return;
@@ -1326,16 +951,16 @@ public final class VrActivity extends Activity {
             if(!batchBusy.compareAndSet(false,true))return;
             Uri zipUri=data.getData();
             batchCancel.set(false);
-            reportBatchStatus(1,0,BatchStore.count(getApplicationContext()));
+            reportBatchStatus(1,0,BatchStore.count(VrActivity.this));
             batchWorker.execute(()->{
                 try{
                     int added=BatchStore.importZip(getApplicationContext(),zipUri,
-                        batchCancel,p->reportBatchStatus(1,p/2,BatchStore.count(getApplicationContext())));
-                    int total=BatchStore.count(getApplicationContext());
+                        batchCancel,p->reportBatchStatus(1,p/2,BatchStore.count(VrActivity.this)));
+                    int total=BatchStore.count(VrActivity.this);
                     if(total==0)throw new IOException("ZIP contains no supported images");
                     activeSavedCylinder=-1;
                     reportBatchStatus(3,50,total);
-                    BatchStore.build(getApplicationContext(),true,
+                    BatchStore.build(VrActivity.this,true,
                         p->reportBatchStatus(3,50+p/2,total));
                     reportBatchStatus(4,100,total);
                     notifyBatchGalleryReady(2);
@@ -1344,7 +969,7 @@ public final class VrActivity extends Activity {
                         Toast.LENGTH_LONG).show());
                 }catch(Exception e){
                     Log.e(TAG,"ZIP gallery import failed",e);
-                    reportBatchStatus(6,0,BatchStore.count(getApplicationContext()));
+                    reportBatchStatus(6,0,BatchStore.count(VrActivity.this));
                     runOnUiThread(()->Toast.makeText(this,
                         "ZIP import failed: "+e.getMessage(),Toast.LENGTH_LONG).show());
                 }finally{batchBusy.set(false);}
@@ -1363,42 +988,5 @@ public final class VrActivity extends Activity {
             importPickedImages(picked);
             return;
         }
-        if ((request != PICK_IMAGE && request != ADD_COLLAGE_IMAGE) || result != RESULT_OK || data == null || data.getData() == null)
-            return;
-        final Uri selected = data.getData();
-        aiCancel.set(true);
-        segmentCancel.set(true);
-        imageGeneration.incrementAndGet();
-        reportAiSegmentStatus(0,0);
-        depthGeneration.incrementAndGet();
-        reportAiDepthStatus(0,0);
-        Toast.makeText(this, "Importing image locally…", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            try {
-                if(request==ADD_COLLAGE_IMAGE) {
-                    CollageStore.add(getApplicationContext(),selected);
-                    notifyImageChanged();
-                    runOnUiThread(() -> Toast.makeText(this,
-                        "Collage layer added",Toast.LENGTH_SHORT).show());
-                    return;
-                }
-                ImageStorage.importImage(getApplicationContext(), selected);
-                CollageStore.reset(getApplicationContext());
-                String filename="UNTITLED";
-                try(android.database.Cursor cursor=getContentResolver().query(selected,
-                        new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
-                        null,null,null)){
-                    if(cursor!=null && cursor.moveToFirst()) filename=cursor.getString(0);
-                }catch(RuntimeException ignored){}
-                ProjectStore.imported(getApplicationContext(),filename);
-                notifyProjectListChanged();
-                notifyImageChanged();
-                runOnUiThread(() -> Toast.makeText(this, "Image ready in VR", Toast.LENGTH_SHORT).show());
-            } catch (Exception error) {
-                Log.e(TAG, "Image import failed", error);
-                runOnUiThread(() -> Toast.makeText(this, "Image import failed: " + error.getMessage(),
-                        Toast.LENGTH_LONG).show());
-            }
-        }, "image-import").start();
     }
 }

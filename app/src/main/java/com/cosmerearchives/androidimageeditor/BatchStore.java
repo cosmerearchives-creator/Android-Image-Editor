@@ -28,7 +28,7 @@ public final class BatchStore {
     private static final int MAX_MULTIPLIED_TILES=96;
     private static final int SOURCE_MAX=2048;
     private static final int DEPTH_EDGE=1024;
-    private static final String PHOTO="source.png",DEPTH="depth.png",MASK="mask.bin";
+    private static final String PHOTO="source.png",DEPTH="depth.png";
     private static final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     public static int[] layout(Context ctx){
         android.content.SharedPreferences prefs=ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE);
@@ -45,7 +45,7 @@ public final class BatchStore {
         sphere(ctx).delete();sphereDepth(ctx).delete();
     }
     /** Stable shuffle keeps the image atlas aligned with its depth atlas. */
-    private static File[] sphereTiles(Context ctx,File[] originals){
+    static File[] sphereTiles(Context ctx,File[] originals){
         if(originals.length==0)return originals;
         int desired=Math.min(MAX_MULTIPLIED_TILES,originals.length*galleryMultiplier(ctx));
         desired=Math.max(originals.length,desired);
@@ -109,7 +109,10 @@ public final class BatchStore {
         if(!out.isDirectory()&&!out.mkdirs())throw new IllegalStateException("Batch storage unavailable");
         return out;
     }
-    private static File cache(Context ctx,String name){return new File(root(ctx),name);}
+    private static File cache(Context ctx,String name){
+        if (ctx instanceof VrActivity vr && vr.inPool()) return new File(ctx.getCacheDir(),"pool_"+name);
+        return new File(root(ctx),name);
+    }
     public static File wall(Context ctx){return cache(ctx,"wall.png");}
     public static File wallDepth(Context ctx){return cache(ctx,"wall_depth.png");}
     public static File sphere(Context ctx){return cache(ctx,"cylinder_v5.png");}
@@ -118,7 +121,7 @@ public final class BatchStore {
         File[] items=root(ctx).listFiles(f->f.isDirectory()&&new File(f,PHOTO).isFile());
         if(items==null)return new File[0];
         Arrays.sort(items,Comparator.comparing(File::getName));
-        return items;
+        return ctx instanceof VrActivity vr ? vr.filterPool(items) : items;
     }
     private static final String DISPLAY_NAME="import_name.txt";
     private static final String SOURCE_URI="import_uri.txt";
@@ -198,11 +201,6 @@ public final class BatchStore {
         }catch(IOException ignored){}
     }
     public static int count(Context ctx){return entries(ctx).length;}
-    public static int converted(Context ctx){
-        int result=0;
-        for(File f:entries(ctx))if(new File(f,DEPTH).isFile())result++;
-        return result;
-    }
     private static void cancelled(AtomicBoolean flag)throws IOException{
         if(flag.get()||Thread.currentThread().isInterrupted())throw new IOException("Cancelled");
     }
@@ -227,7 +225,7 @@ public final class BatchStore {
             temporary.delete();throw new IOException("Unable to commit image");
         }
     }
-    private static Bitmap decodeSelected(Context ctx,Uri source)throws IOException{
+    static Bitmap decodeSelected(Context ctx,Uri source)throws IOException{
         BitmapFactory.Options opts=new BitmapFactory.Options();
         opts.inJustDecodeBounds=true;
         try(InputStream in=ctx.getContentResolver().openInputStream(source)){
@@ -258,6 +256,10 @@ public final class BatchStore {
     public static int importImages(Context ctx,List<Uri> sources,
                                                  AtomicBoolean flag,IntConsumer progress)
         throws Exception{
+        return importImages(ctx, sources, flag, progress, id -> {});
+    }
+    static int importImages(Context ctx, List<Uri> sources, AtomicBoolean flag,
+            IntConsumer progress, java.util.function.Consumer<String> imported) throws Exception {
         int added=0;
         for(int i=0;i<sources.size();++i){
             cancelled(flag);
@@ -283,6 +285,7 @@ public final class BatchStore {
                 if(!new File(dir,DISPLAY_NAME).isFile())
                     writeImportedName(ctx,sources.get(i),dir);
             }
+            imported.accept(dir.getName());
             progress.accept((i+1)*100/sources.size());
         }
         // Invalidate gallery atlases only if a genuinely new image arrived.
@@ -493,71 +496,6 @@ public final class BatchStore {
         }
         return mapping;
     }
-    private static void saveGray(byte[] pixels,File out)throws IOException{
-        // Depth Anything V2 returns 256x256; our editable depth cache is 1024x1024.
-        // Resample at save time, preserving the existing editor/brush contract.
-        final int edge=(int)Math.sqrt(pixels.length);
-        if((edge!=256&&edge!=DEPTH_EDGE)||edge*edge!=pixels.length)
-            throw new IOException("Unsupported AI depth dimensions: "+pixels.length);
-        int[] argb=new int[pixels.length];
-        for(int i=0;i<argb.length;i++){
-            int gray=pixels[i]&255;
-            argb[i]=Color.argb(255,gray,gray,gray);
-        }
-        Bitmap source=Bitmap.createBitmap(argb,edge,edge,Bitmap.Config.ARGB_8888);
-        Bitmap scaled=source;
-        try{
-            if(edge!=DEPTH_EDGE)
-                scaled=Bitmap.createScaledBitmap(source,DEPTH_EDGE,DEPTH_EDGE,true);
-            savePng(scaled,out);
-        }finally{
-            if(scaled!=source)scaled.recycle();
-            source.recycle();
-        }
-    }
-    /** Process only missing cached results. Never touches the current editor image. */
-    public static void convertMissing(Context ctx,AtomicBoolean cancel,IntConsumer progress)
-        throws Exception {
-        File[] list=entries(ctx);
-        int total=list.length;
-        if(total==0)throw new IOException("Import images first");
-        for(int i=0;i<total;i++){
-            cancelled(cancel);
-            final int current=i, size=total;
-            File entry=list[i],depth=new File(entry,DEPTH),mask=new File(entry,MASK);
-            File maskAttempted=new File(entry,"mask_attempted");
-            if(!depth.isFile()){
-                byte[] result=AiDepth.infer(ctx,cancel,p->
-                    progress.accept((current*100+Math.min(79,p*80/100))/size),
-                    new File(entry,PHOTO));
-                cancelled(cancel);
-                saveGray(result,depth);
-            }
-            // Segmentation is optional; failures must not delete usable depth.
-            if(!mask.isFile()&&!maskAttempted.isFile()){
-                try{
-                    byte[] subject=AiSegment.infer(ctx,cancel,p->
-                        progress.accept((current*100+80+Math.min(19,p/5))/size),
-                        new File(entry,PHOTO));
-                    cancelled(cancel);
-                    try(FileOutputStream stream=new FileOutputStream(mask)){
-                        stream.write(subject);stream.getFD().sync();
-                    }
-                }catch(IOException e){
-                    if(cancel.get())throw e;
-                    // Missing a distinct foreground is valid for landscapes.
-                }catch(Exception e){
-                    if(cancel.get())throw e;
-                }
-                // Unsegmentable landscapes should not be rescanned on every
-                // batch request; model retry can be a separate future option.
-                if(!cancel.get())maskAttempted.createNewFile();
-            }
-            progress.accept((i+1)*100/total);
-        }
-        wall(ctx).delete();wallDepth(ctx).delete();
-        sphere(ctx).delete();sphereDepth(ctx).delete();
-    }
     private static Bitmap decode(File file){
         return file.isFile()?BitmapFactory.decodeFile(file.getAbsolutePath()):null;
     }
@@ -627,7 +565,7 @@ public final class BatchStore {
                                           IntConsumer progress)throws IOException{
         File output=spherical?sphere(ctx):wall(ctx);
         File outputDepth=spherical?sphereDepth(ctx):wallDepth(ctx);
-        if(output.isFile()&&outputDepth.isFile()){
+        if(!(ctx instanceof VrActivity vr && vr.inPool()) && output.isFile()&&outputDepth.isFile()){
             progress.accept(100);
             return;
         }
@@ -796,22 +734,15 @@ public final class BatchStore {
             return out;
         }finally{image.recycle();}
     }
-    public static void openImage(Context ctx,int index)throws IOException{
-        File[] list=entries(ctx);
-        if(index<0||index>=list.length)throw new IOException("Batch image not found");
-        File source=new File(list[index],PHOTO);
-        File depth=new File(list[index],DEPTH);
-        File target=new File(ctx.getFilesDir(),"vr_import.png");
-        File depthTarget=new File(ctx.getFilesDir(),"vr_depth_quick.png");
-        replace(source,target);
-        if(depth.isFile())replace(depth,depthTarget);else depthTarget.delete();
-        ProjectStore.imported(ctx,"BULK IMAGE "+(index+1));
-        CollageStore.reset(ctx);
-        ctx.getSharedPreferences("vr_batch",0).edit()
-            .putString("active_id",list[index].getName()).apply();
-        File aiMarker=new File(ctx.getFilesDir(),"vr_depth_ai_done.flag");
-        if(depth.isFile())aiMarker.createNewFile();else aiMarker.delete();
+    static void remove(Context context, File entry) throws IOException {
+        if (!Arrays.asList(entries(context)).contains(entry)) throw new IOException("Unknown item");
+        deleteGalleryEntry(entry);
+        wall(context).delete();
+        sphere(context).delete();
+        wallDepth(context).delete();
+        sphereDepth(context).delete();
     }
+
     /** Empty the current working gallery without deleting device originals,
      * independent editor projects, exports, or separately saved galleries. */
     public static synchronized void resetGallery(Context ctx)throws IOException{
@@ -819,7 +750,6 @@ public final class BatchStore {
         for(File folder:imported)deleteGalleryEntry(folder);
         wall(ctx).delete();wallDepth(ctx).delete();
         sphere(ctx).delete();sphereDepth(ctx).delete();
-        clearActive(ctx);
     }
     private static void deleteGalleryEntry(File target)throws IOException{
         File[] children=target.listFiles();
@@ -828,32 +758,6 @@ public final class BatchStore {
             else if(!child.delete())throw new IOException("Couldn't clear gallery item");
         }
         if(!target.delete())throw new IOException("Couldn't clear gallery item folder");
-    }
-    public static void clearActive(Context ctx){
-        ctx.getSharedPreferences("vr_batch",0).edit().remove("active_id").apply();
-    }
-    /** Sync a manually edited batch image back to its cached depth. */
-    public static void syncActive(Context ctx)throws IOException{
-        String id=ctx.getSharedPreferences("vr_batch",0).getString("active_id",null);
-        if(id==null)return;
-        File folder=new File(root(ctx),id);
-        if(!folder.isDirectory())return;
-        File active=new File(ctx.getFilesDir(),"vr_depth_quick.png");
-        if(active.isFile())replace(active,new File(folder,DEPTH));
-        wall(ctx).delete();wallDepth(ctx).delete();
-        sphere(ctx).delete();sphereDepth(ctx).delete();
-    }
-    private static void replace(File source,File dest)throws IOException{
-        File stage=new File(dest.getParentFile(),dest.getName()+".bulk.partial");
-        try(InputStream in=new FileInputStream(source);
-            FileOutputStream out=new FileOutputStream(stage)){
-            byte[] buffer=new byte[65536];int n;
-            while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
-            out.getFD().sync();
-        }
-        if(!stage.renameTo(dest)){
-            stage.delete();throw new IOException("Failed to open cached image");
-        }
     }
     public static void copyTo(Context ctx,boolean spherical,OutputStream stream,
                               IntConsumer progress)throws IOException{
