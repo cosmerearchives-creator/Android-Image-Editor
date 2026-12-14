@@ -12,9 +12,13 @@ import javax.crypto.*;
 import javax.crypto.spec.SecretKeySpec;
 
 final class PrivateStore implements AutoCloseable {
+    // Larger panels read authenticated blocks from the full-resolution original.
+    private static final int PREVIEW_EDGE=1024;
     private static final String ALIAS = "gallery.private.v1";
     private final File folder;
     private byte[] session;
+    // Serialize preview decryption across the grid and the cylinder without blocking lock().
+    private final Object decodeLock=new Object();
 
     enum Mode { CREATE, MIGRATE, UNLOCK, OPEN }
 
@@ -189,7 +193,7 @@ final class PrivateStore implements AutoCloseable {
                 } finally { reader.release(); }
                 if (image==null) throw new IOException("No video preview");
             } else {
-                image = BatchStore.preview(() -> new MediaRecord(temp,key()).stream());
+                image = BatchStore.preview(() -> new MediaRecord(temp,key()).stream(),PREVIEW_EDGE);
             }
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             try {
@@ -216,15 +220,44 @@ final class PrivateStore implements AutoCloseable {
     }
 
     Bitmap decode(File file, int target) throws Exception {
-        byte[] data = VaultCipher.open(key(), file.getName(), Files.readAllBytes(file.toPath()));
-        try {
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(data,0,data.length,options);
-            PhotoLibrary.fitDecode(options,target);
-            return BitmapFactory.decodeByteArray(data,0,data.length,options);
+        synchronized (decodeLock) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            // A single GCM preview can require several simultaneous buffers as large as
+            // the PNG. For large stills use the independently authenticated original blocks.
+            if ((target>PREVIEW_EDGE/2 || file.length()>(4L<<20))
+                    && !file.getName().startsWith("clip-") && original(file).isFile()) {
+                try {
+                    Bitmap image=decodeOriginal(file,target);
+                    if (image!=null) return image;
+                } catch (InterruptedIOException cancelled) {
+                    throw cancelled;
+                } catch (IOException unavailable) {
+                    // A cached preview may still work if the original is damaged.
+                }
+            }
+            byte[] data = VaultCipher.open(key(), file.getName(), Files.readAllBytes(file.toPath()));
+            try {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(data,0,data.length,options);
+                PhotoLibrary.fitDecode(options,target);
+                return BitmapFactory.decodeByteArray(data,0,data.length,options);
+            } finally { Arrays.fill(data,(byte)0); }
         }
-        finally { Arrays.fill(data, (byte)0); }
+    }
+
+    private Bitmap decodeOriginal(File file,int target) throws IOException {
+        BitmapFactory.Options options=new BitmapFactory.Options();
+        options.inJustDecodeBounds=true;
+        try (InputStream in=export(file)) {
+            BitmapFactory.decodeStream(in,null,options);
+        }
+        if (options.outWidth<=0 || options.outHeight<=0) return null;
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        PhotoLibrary.fitDecode(options,target);
+        try (InputStream in=export(file)) {
+            return BitmapFactory.decodeStream(in,null,options);
+        }
     }
 
     synchronized void remove(File file) throws IOException {

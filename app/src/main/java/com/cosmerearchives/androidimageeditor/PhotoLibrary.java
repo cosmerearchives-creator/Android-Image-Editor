@@ -43,6 +43,7 @@ final class PhotoLibrary implements AutoCloseable {
     private String pool;
     private boolean selecting, poolError;
     private volatile boolean closed;
+    private volatile int gridGeneration;
 
     String activePool() { return pool; }
 
@@ -652,6 +653,7 @@ final class PhotoLibrary implements AutoCloseable {
     }
 
     private GridView mediaGrid(File[] files,PrivateStore source,java.util.function.Predicate<File> markedFiles) {
+        int generation=gridGeneration;
         GridView grid = new GridView(host);
         grid.setNumColumns(GridView.AUTO_FIT);
         grid.setColumnWidth(dp(104));
@@ -677,11 +679,13 @@ final class PhotoLibrary implements AutoCloseable {
                 tile.setSelected(marked);
                 tile.setImageBitmap(cache.get(file));
                 if (!closed && cache.get(file) == null) images.execute(() -> {
-
-                    Bitmap thumb = decode(file,512,source);
-                    if (!closed && thumb != null) cache.put(file, thumb);
+                    if (closed || generation!=gridGeneration) return;
+                    Bitmap cached=cache.get(file);
+                    Bitmap thumb = cached!=null ? cached : decode(file,512,source);
+                    if (closed || generation!=gridGeneration || thumb==null) return;
+                    cache.put(file,thumb);
                     host.runOnUiThread(() -> {
-                        if (!closed && tile.getTag() == file) tile.setImageBitmap(thumb);
+                        if (!closed && generation==gridGeneration && tile.getTag() == file) tile.setImageBitmap(thumb);
                     });
                 });
                 return tile;
@@ -708,7 +712,12 @@ final class PhotoLibrary implements AutoCloseable {
 
         if (source != null) {
             try { return source.decode(entry,target); }
-            catch (Exception e) {
+            catch (java.io.InterruptedIOException cancelled) { return null; }
+            catch (OutOfMemoryError exhausted) {
+                cache.evictAll();
+                host.runOnUiThread(() -> message("Not enough memory for this private preview"));
+                return null;
+            } catch (Exception e) {
                 host.runOnUiThread(() -> message("Private photo could not be opened"));
                 return null;
             }
@@ -1205,6 +1214,8 @@ final class PhotoLibrary implements AutoCloseable {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail.setText("Drag to look around  ·  Pinch to zoom  ·  Tap to open");
         body.removeAllViews();
+        gridGeneration++;
+        if (vault!=null) cache.evictAll();
         int repeats=design==null ? BatchStore.galleryMultiplier(host) : design.repeats;
         File[] tiles=BatchStore.sphereTiles(media,repeats,pools.usesOrder(pool,design));
         cylinder=new CylinderView(host,tiles,this::preview,this::decode,vault,design);

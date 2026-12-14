@@ -32,6 +32,15 @@ android {
         ndk { abiFilters 'arm64-v8a' }
     }
     androidResources { noCompress += "onnx" }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            maxHeapSize = '192m'
+            if (System.getenv("GITHUB_ACTIONS") == "true") {
+                systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2'
+            }
+        }
+    }
     buildFeatures { prefab true }
     externalNativeBuild {
         cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' }
@@ -44,6 +53,8 @@ android {
 }
 
 dependencies {
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.robolectric:robolectric:4.14.1"
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2'
     implementation 'androidx.core:core:1.15.0'
     implementation 'androidx.documentfile:documentfile:1.0.1'

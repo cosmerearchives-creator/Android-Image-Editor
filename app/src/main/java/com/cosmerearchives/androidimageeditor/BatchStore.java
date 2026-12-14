@@ -239,13 +239,17 @@ public final class BatchStore {
 
     // Limit only the in-memory preview, never the stored original.
     static Bitmap preview(Source source) throws IOException {
+        return preview(source,SOURCE_MAX);
+    }
+
+    static Bitmap preview(Source source,int maxEdge) throws IOException {
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inJustDecodeBounds=true;
         try (InputStream in=source.open()) { BitmapFactory.decodeStream(in,null,opts); }
         if (opts.outWidth<=0 || opts.outHeight<=0) throw new IOException("Invalid image");
         opts.inJustDecodeBounds=false;
         opts.inSampleSize=1;
-        while (Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>SOURCE_MAX)
+        while (Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>maxEdge)
             opts.inSampleSize*=2;
         try (InputStream in=source.open()) {
             Bitmap result=BitmapFactory.decodeStream(in,null,opts);
