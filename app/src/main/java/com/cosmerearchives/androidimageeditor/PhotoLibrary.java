@@ -18,7 +18,9 @@ final class PhotoLibrary implements AutoCloseable {
     private final Activity host;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService images = Executors.newFixedThreadPool(2);
-    private final LruCache<File, Bitmap> cache = new LruCache<>(24);
+    private final LruCache<File, Bitmap> cache = new LruCache<File,Bitmap>(16<<20) {
+        @Override protected int sizeOf(File file, Bitmap image) { return image.getAllocationByteCount(); }
+    };
     private final FrameLayout body;
     private final TextView title, detail;
     private final LinearLayout actions;
@@ -34,7 +36,7 @@ final class PhotoLibrary implements AutoCloseable {
 
     private final PrivateStore vault;
     private final LinearLayout navigation;
-    private final Button poolButton, select;
+    private final Button poolButton, select, newPool, studioButton;
     private final Set<String> selected = new HashSet<>();
     private final Set<Dialog> dialogs = new HashSet<>();
     private Pools pools = new Pools();
@@ -156,6 +158,7 @@ final class PhotoLibrary implements AutoCloseable {
         selecting = true;
         select.setText("Cancel");
         poolButton.setEnabled(false);
+        newPool.setVisibility(View.GONE);
         detail.setText(selected.size() + " selected");
         Button all = button(selected.size()==entries.length ? "Clear" : "Select all", v -> {
             if (selected.size()==entries.length) selected.clear();
@@ -248,6 +251,8 @@ final class PhotoLibrary implements AutoCloseable {
             if (selecting) refresh();
             else selectionControls((GridView)bodyView());
         });
+        newPool=button("+ Pool",v -> namePool(false));
+        navigation.addView(newPool);
         navigation.addView(select);
         panel.addView(navigation);
         detail = label("", 14);
@@ -265,7 +270,8 @@ final class PhotoLibrary implements AutoCloseable {
                     .setNegativeButton("Cancel",null)
                     .setPositiveButton("Choose media",(d,w) -> pick()).create());
         });
-        explore = button("Explore", v -> explore());
+        explore = button("Explore", v -> viewCylinder(entries,null,null));
+        studioButton=button("Cylinders",v -> cylinders());
         vr = button("Quest VR", v -> {
             host.startActivity(new Intent(host, VrActivity.class).putExtra("pool",pool));
             host.finish();
@@ -332,6 +338,13 @@ final class PhotoLibrary implements AutoCloseable {
     }
 
     private void refresh() {
+        studio=false;
+        draft=null;
+        savedName=null;
+        cylinderName=null;
+        newPool.setVisibility(View.VISIBLE);
+        newPool.setEnabled(!poolError);
+        studioButton.setEnabled(!poolError);
         selecting = false;
         selected.clear();
         navigation.setVisibility(View.VISIBLE);
@@ -346,13 +359,13 @@ final class PhotoLibrary implements AutoCloseable {
         title.setText(vault == null ? "Public" : "Private");
         detail.setText(entries.length == 0 ? "Your collection is empty" :
                 entries.length + " items  ·  Hold to select or remove");
-        controls(add, explore, vr);
+        controls(add, explore, studioButton, vr);
         explore.setEnabled(entries.length > 0);
         explore.setAlpha(entries.length > 0 ? 1f : .45f);
         add.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff5453bc));
         if (entries.length == 0) {
-            TextView hint = label(pool != null ? "Add media here or use Select in All photos." :
-                    vault == null ? "Choose media or create a pool from All photos." :
+            TextView hint = label(pool != null ? "Add media here, or go to All photos → Select → Add to pool." :
+                    vault == null ? "Choose media or tap + Pool to organize your library." :
                     "Private copies stay separate on this device.\nOriginals remain outside the vault.\nUninstalling or forgetting the gallery password can make copies unrecoverable.", 16);
             hint.setGravity(Gravity.CENTER);
             body.addView(hint);
@@ -384,7 +397,7 @@ final class PhotoLibrary implements AutoCloseable {
                 tile.setImageBitmap(cache.get(file));
                 if (!closed && cache.get(file) == null) images.execute(() -> {
 
-                    Bitmap thumb = decode(file, 4);
+                    Bitmap thumb = decode(file, 512);
                     if (!closed && thumb != null) cache.put(file, thumb);
                     host.runOnUiThread(() -> {
                         if (!closed && tile.getTag() == file) tile.setImageBitmap(thumb);
@@ -411,17 +424,32 @@ final class PhotoLibrary implements AutoCloseable {
         body.addView(grid);
     }
 
-    private Bitmap decode(File entry, int sample) {
+    static void fitDecode(BitmapFactory.Options opts, int target) {
+        int edge = Math.max(opts.outWidth,opts.outHeight);
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = PanelQuality.sample(edge,target);
+        if (edge > target * opts.inSampleSize) {
+            opts.inScaled = true;
+            opts.inDensity = edge;
+            opts.inTargetDensity = target * opts.inSampleSize;
+        }
+    }
+
+    private Bitmap decode(File entry, int target) {
         BitmapFactory.Options opts = new BitmapFactory.Options();
-        opts.inSampleSize = sample;
+
         if (vault != null) {
-            try { return vault.decode(entry,opts); }
+            try { return vault.decode(entry,target); }
             catch (Exception e) {
                 host.runOnUiThread(() -> message("Private photo could not be opened"));
                 return null;
             }
         }
-        return BitmapFactory.decodeFile(new File(entry,"source.png").getPath(), opts);
+        String path = new File(entry,"source.png").getPath();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path,opts);
+        fitDecode(opts,target);
+        return BitmapFactory.decodeFile(path,opts);
     }
 
     private void preview(File entry) {
@@ -458,7 +486,7 @@ final class PhotoLibrary implements AutoCloseable {
         show(dialog);
         if (video) return;
         images.execute(() -> {
-            Bitmap image = decode(entry,1);
+            Bitmap image = decode(entry,2048);
             host.runOnUiThread(() -> { if (dialog.isShowing()) photo.setImageBitmap(image); });
         });
     }
@@ -576,18 +604,236 @@ final class PhotoLibrary implements AutoCloseable {
         });
     }
 
-    private void explore() {
+    private boolean studio;
+    private String savedName;
+    private Pools.Cylinder draft;
+    private EditText cylinderName;
+
+    private File[] collection() {
+        return vault==null ? BatchStore.importedImages(host) : vault.entries();
+    }
+
+    private LinearLayout studioPage(String heading, String hint) {
+        studio=true;
+        cylinder=null;
         navigation.setVisibility(View.GONE);
         footer.setVisibility(View.GONE);
-        title.setText("Explore");
+        title.setText(heading);
+        detail.setText(hint);
+        body.removeAllViews();
+        ScrollView scroll=new ScrollView(host);
+        LinearLayout content=new LinearLayout(host);
+        content.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(content);
+        body.addView(scroll);
+        return content;
+    }
+
+    private void cylinders() {
+        savedName=null;
+        draft=null;
+        cylinderName=null;
+        LinearLayout page=studioPage("Cylinders",vault==null ? "Public gallery" : "Private gallery");
+        Button create=button("+ Create cylinder",v -> {
+            draft=new Pools.Cylinder();
+            draft.all=pool==null;
+            if (pool!=null) draft.sources.add(pool);
+            editor("");
+        });
+        create.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff5453bc));
+        page.addView(create);
+        TextView section=label("Saved cylinders",18);
+        section.setPadding(0,dp(22),0,dp(10));
+        page.addView(section);
+        if (pools.cylinders.isEmpty()) {
+            page.addView(label("Choose all media or combine pools into a cylinder. Your media stays in the library.",15));
+        }
+        File[] all=collection();
+        for (Map.Entry<String,Pools.Cylinder> item : pools.cylinders.entrySet()) {
+            String name=item.getKey();
+            Pools.Cylinder design=item.getValue();
+            File[] media=pools.resolve(design,all);
+            LinearLayout row=new LinearLayout(host);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0,dp(4),0,dp(4));
+            Button open=button(name+"  ·  "+media.length+" items", v -> {
+                savedName=name;
+                draft=design.copy();
+                if (media.length==0) editor(name);
+                else viewCylinder(media,draft,name);
+            });
+            row.addView(open,new LinearLayout.LayoutParams(0,-2,1));
+            row.addView(button("Edit",v -> {
+                savedName=name;
+                draft=design.copy();
+                editor(name);
+            }));
+            page.addView(row);
+        }
+        controls(button("Library",v -> refresh()));
+    }
+
+    private void slider(LinearLayout page,String text,int start,int step,int count,
+                        int value,String unit,java.util.function.IntConsumer change) {
+        TextView caption=label("",15);
+        caption.setPadding(0,dp(10),0,0);
+        page.addView(caption);
+        SeekBar seek=new SeekBar(host);
+        seek.setContentDescription(text);
+        seek.setMax(count);
+        seek.setMinimumHeight(dp(44));
+        java.util.function.IntConsumer set = position -> {
+            int n=start+step*position;
+            change.accept(n);
+            caption.setText(text+"   "+(n==0 && unit.equals(" sec") ? "Off" : n+unit));
+        };
+        seek.setProgress((value-start)/step);
+        set.accept(seek.getProgress());
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar bar,int n,boolean user) { if (user) set.accept(n); }
+            public void onStartTrackingTouch(SeekBar bar) {}
+            public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        page.addView(seek);
+    }
+
+    private void editor(String initialName) {
+        LinearLayout page=studioPage(savedName==null ? "New cylinder" : "Edit cylinder",
+                "Choose media and adjust the layout.");
+        Pools.Cylinder design=draft;
+        cylinderName=new EditText(host);
+        cylinderName.setSingleLine();
+        cylinderName.setTextColor(Color.WHITE);
+        cylinderName.setHintTextColor(0xffb8c2d9);
+        cylinderName.setHint("Cylinder name");
+        cylinderName.setText(initialName);
+        cylinderName.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(60)});
+        cylinderName.setSaveEnabled(false);
+        if (vault!=null) {
+            cylinderName.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            cylinderName.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        }
+        page.addView(cylinderName);
+        File[] all=collection();
+        CheckBox entire=new CheckBox(host);
+        entire.setText("All media");
+        entire.setTextColor(Color.WHITE);
+        entire.setChecked(design.all);
+        page.addView(entire);
+        List<CheckBox> boxes=new ArrayList<>();
+        Runnable count=() -> detail.setText(pools.resolve(design,all).length+" items  ·  "+
+                (vault==null ? "Public" : "Private"));
+        count.run();
+        for (String source : pools.names()) {
+            CheckBox box=new CheckBox(host);
+            box.setText(source);
+            box.setTextColor(Color.WHITE);
+            box.setChecked(design.sources.contains(source));
+            box.setOnCheckedChangeListener((v,on) -> {
+                if (on) {
+                    entire.setChecked(false);
+                    design.sources.add(source);
+                } else design.sources.remove(source);
+                count.run();
+            });
+            boxes.add(box);
+            page.addView(box);
+        }
+        entire.setOnCheckedChangeListener((v,on) -> {
+            design.all=on;
+            if (on) for (CheckBox box : boxes) box.setChecked(false);
+            count.run();
+        });
+        page.addView(label(boxes.isEmpty() ? "Create pools in Library to use a subset." :
+                "Check one or more pools. Changes to those pools carry over.",14));
+        slider(page,"Spacing",0,1,12,design.spacing,"%",n -> design.spacing=n);
+        slider(page,"Column density",1,1,5,design.density,"",n -> design.density=n);
+        slider(page,"Display copies",1,1,7,design.repeats,"×",n -> design.repeats=n);
+        slider(page,"Radius",250,25,10,design.radius," cm",n -> design.radius=n);
+        slider(page,"Fly-through interval",0,12,10,design.interval," sec",n -> design.interval=n);
+        slider(page,"Fly-through opacity",10,10,9,design.opacity,"%",n -> design.opacity=n);
+        if (savedName!=null) page.addView(button("Delete cylinder",v ->
+            show(new AlertDialog.Builder(host).setTitle("Delete "+savedName+"?")
+                .setMessage("Media and pools will stay in your library.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w) -> {
+                    pools.cylinders.remove(savedName);
+                    if (saveDesigns()) cylinders();
+                }).create())));
+        controls(button("Cancel",v -> cylinders()),button("Preview",v -> finishDesign(false)),
+                button("Save",v -> finishDesign(true)));
+    }
+
+    private boolean saveDesigns() {
+        try { persist(); return true; }
+        catch (Exception e) {
+            pools=new Pools();
+            loadPools();
+            message("Could not save cylinders");
+            refresh();
+            return false;
+        }
+    }
+
+    private void finishDesign(boolean save) {
+        String name=cylinderName.getText().toString().trim();
+        File[] media=pools.resolve(draft,collection());
+        if (media.length==0) {
+            message("Choose a pool with media or select All media.");
+            return;
+        }
+        if (save) {
+            if (name.isEmpty() || (!name.equals(savedName) && pools.cylinders.containsKey(name))) {
+                if (cylinder!=null) editor(name);
+                message("Choose a unique cylinder name");
+                return;
+            }
+            if (savedName!=null) pools.cylinders.remove(savedName);
+            pools.cylinders.put(name,draft.copy());
+            if (!saveDesigns()) return;
+            savedName=name;
+            message("Cylinder saved");
+        }
+        viewCylinder(media,draft,save ? name : null);
+    }
+
+    private void viewCylinder(File[] media,Pools.Cylinder design,String name) {
+        navigation.setVisibility(View.GONE);
+        footer.setVisibility(View.GONE);
+        title.setText(design==null ? "Explore" : name==null ? "Preview" : name);
+        title.setSingleLine();
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail.setText("Drag to look around  ·  Pinch to zoom  ·  Tap to open");
         body.removeAllViews();
-        cylinder = new CylinderView(host, BatchStore.sphereTiles(host, entries), this::preview, this::decode);
+        File[] tiles=design==null ? BatchStore.sphereTiles(host,media) :
+                BatchStore.sphereTiles(media,design.repeats);
+        cylinder=new CylinderView(host,tiles,this::preview,this::decode,vault,design);
         body.addView(cylinder);
-        controls(button("Library",v -> refresh()), button("Recenter",v -> cylinder.reset()), vr);
+        Button center=button("Recenter",v -> cylinder.reset());
+        if (design==null) {
+            controls(button("Library",v -> refresh()),center,vr);
+        } else if (name==null) {
+            controls(button("Edit",v -> editor(cylinderName.getText().toString())),
+                    center,button("Save",v -> finishDesign(true)));
+        } else {
+            cylinderName=null;
+            Button list=button("Cylinders",v -> cylinders());
+            Button edit=button("Edit",v -> editor(name));
+            if (vault==null && vr.getVisibility()==View.VISIBLE) {
+                controls(list,edit,center,button("Quest VR",v -> {
+                    host.startActivity(new Intent(host,VrActivity.class).putExtra("cylinder",name));
+                    host.finish();
+                }));
+            } else controls(list,edit,center);
+        }
     }
 
     boolean back() {
+        if (studio) {
+            if (cylinder!=null && cylinderName!=null) editor(cylinderName.getText().toString());
+            else if (draft!=null) cylinders();
+            else refresh();
+            return true;
+        }
         if (cylinder == null && !selecting) {
             if (pool == null || busy) return false;
             pool = null;

@@ -20,7 +20,7 @@ curl -fsSL --retry 3 https://services.gradle.org/distributions/gradle-8.9-bin.zi
 echo "d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab  $work/gradle.zip" | sha256sum -c -
 unzip -q "$work/gradle.zip" -d "$work"
 javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/StableVersion.java tests/StableVersionTest.java
-javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/CylinderLayout.java tests/CylinderLayoutTest.java
+javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/{CylinderLayout,PanelQuality}.java tests/CylinderLayoutTest.java
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.CylinderLayoutTest
 javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/{Pools,VaultCipher,GalleryKey,MediaRecord}.java tests/{GalleryStorageTest,MediaRecordTest}.java
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.GalleryStorageTest

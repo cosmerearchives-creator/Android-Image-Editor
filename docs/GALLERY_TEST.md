@@ -32,3 +32,17 @@ Use the ARM64 preview APK on Android 9 or later. Gallery Preview uses a separate
 2. Use Save original for both files in each gallery. Compare SHA-256 hashes with the sources. Verify private exports prompt before writing an unencrypted copy. Check legacy thumbnails do not offer Save original.
 3. Start with a one-character PIN. Change it to four digits, verify the old PIN fails, then remove the lock explicitly. Reopen without authentication and verify the public grid is unchanged. Restore a passphrase and verify it protects the same private files.
 4. Long-press a tile and select a second item. Cancel Remove, then confirm it in All photos. Check that both disappear after relaunch, originals and the other gallery remain intact, and pool-only removal preserves All photos.
+
+## Cylinder playback and detail
+
+1. Import a mix of portrait and landscape videos with sound and transparent photos into public and private pools. Enter Explore. Confirm visible videos start muted, loop, and track the photo panels while dragging. Confirm offscreen clips yield their player to clips near the center. The default decoder limit is two.
+2. Open a playing panel full screen, then dismiss it. Check that the full-screen controls work and that muted playback resumes in Explore. Leave Explore, lock the gallery, or background the app and confirm decoders stop.
+3. Test a large pool, pinch to zoom, and check that photos sharpen in place. Check that selecting an image still opens the tapped file at the cylinder seam.
+4. On Quest compare a previously saved gallery and a newly generated one. Check transparent gaps, empty caps, fly-throughs, live videos, and the exported 2:1 PNG.
+
+## Named cylinders
+
+1. Open Private, tap + Pool, and create a pool. Return to All photos, select photos, and add them to that pool. Create another pool with overlapping membership.
+2. Choose Cylinders → + Create cylinder. Select both pools. Verify that the count excludes duplicates. Adjust the six sliders, preview, edit, save, lock and reopen. Check that the public library does not show the private design.
+3. Rename a pool and change its membership. Reopen the cylinder and confirm the changes. Delete both pools. Opening the empty design should offer editing without displaying unrelated files.
+4. Create a public cylinder on Quest. Open it from the library and choose Quest VR → Enter Gallery. Verify settings and membership. Delete the design and check the original media and pools remain.

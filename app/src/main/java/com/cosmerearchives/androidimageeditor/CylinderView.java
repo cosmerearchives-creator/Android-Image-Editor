@@ -9,11 +9,11 @@ import java.util.concurrent.*;
 import java.util.function.Consumer;
 
 /** Perspective projection from inside a ring of inward-facing photo panels. */
-final class CylinderView extends View {
-    interface Decoder { Bitmap decode(File file, int sample); }
+final class CylinderView extends android.widget.FrameLayout {
+    interface Decoder { Bitmap decode(File file, int target); }
     private final Decoder decoder;
     private final File[] tiles;
-    private final int columns, rows, sample;
+    private final int columns, rows;
     private final CylinderLayout layout;
     private final float gap;
     private final GestureDetector drag;
@@ -21,7 +21,23 @@ final class CylinderView extends View {
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Set<File> pending = new HashSet<>();
     private final Set<File> failed = new HashSet<>();
-    private final android.util.LruCache<File,Bitmap> cache;
+    private final long budget = Math.min(64L<<20,Runtime.getRuntime().maxMemory()/5);
+    private final Map<File, Integer> decoded = new HashMap<>();
+    private final android.util.LruCache<File,Bitmap> cache =
+            new android.util.LruCache<File,Bitmap>((int)budget) {
+                @Override protected int sizeOf(File key, Bitmap image) { return image.getAllocationByteCount(); }
+                @Override protected void entryRemoved(boolean evicted,File file,Bitmap old,Bitmap replacement) {
+                    if (replacement == null) decoded.remove(file);
+                }
+            };
+    private final Set<File> videos = new HashSet<>();
+    private final List<CylinderVideo> players = new ArrayList<>();
+    private final Map<File,Float> visible = new LinkedHashMap<>();
+    private final Map<File,Float> distance = new HashMap<>();
+    private final List<File> order = new ArrayList<>();
+    private boolean active;
+
+
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Matrix projection = new Matrix();
     private final float[] src = new float[8], dst = new float[8];
@@ -29,23 +45,40 @@ final class CylinderView extends View {
     private final Matrix inverse = new Matrix();
     private double yaw;
     private float zoom = 1, vertical;
+    private final float startingZoom;
+    private final long flyPeriod;
+    private final float flyOpacity;
+    private long nextFlight, flightStart;
+    private File flying;
+    private final RectF flightBounds = new RectF();
     private boolean scaling;
 
-    CylinderView(Context context, File[] files, Consumer<File> open, Decoder decoder) {
+    CylinderView(Context context, File[] files, Consumer<File> open, Decoder decoder, PrivateStore vault, Pools.Cylinder design) {
         super(context);
         this.decoder = decoder;
         tiles = files;
-        int[] settings = BatchStore.layout(context);
+        int[] settings = design==null ? BatchStore.layout(context) :
+                new int[]{design.spacing,design.density};
+        startingZoom = design==null ? 1f : 300f/design.radius;
+        flyPeriod = design==null ? 0 : design.interval*1000L;
+        flyOpacity = design==null ? 1f : design.opacity/100f;
         gap = settings[0]/100f;
         layout = new CylinderLayout(files.length, settings[1]);
         columns = layout.columns;
         rows = layout.rows;
-        // Bound the decoded working set even for dense galleries.
-        int count = Math.min(files.length, Math.max(24, (columns/2+1)*rows));
-        int step = 2;
-        while ((long)count*(2048/step)*(2048/step)*4 > 24L*1024*1024) step*=2;
-        sample = step;
-        cache = new android.util.LruCache<>(count);
+        for (File file : tiles) {
+            if (vault == null ? new File(file,"video.mp4").isFile() : file.getName().startsWith("clip-"))
+                videos.add(file);
+        }
+        int limit = context.getSharedPreferences("video_settings",0).getInt("playback_limit",2);
+        int count = Math.min(videos.size(),Math.max(1,Math.min(6,limit)));
+        for (int i=0; i<count; i++) {
+            CylinderVideo clip = new CylinderVideo(context,vault);
+            players.add(clip);
+            addView(clip,new LayoutParams(1024,1024));
+        }
+        setClipChildren(false);
+        setClipToPadding(false);
         setBackgroundColor(0xff080b13);
         drag = new GestureDetector(context,new GestureDetector.SimpleOnGestureListener(){
             @Override public boolean onDown(MotionEvent event) { return true; }
@@ -60,7 +93,8 @@ final class CylinderView extends View {
             }
             @Override public boolean onSingleTapUp(MotionEvent e) {
                 if (!scaling) {
-                    File hit = render(null,e.getX(),e.getY());
+                    File hit = flying!=null && flightBounds.contains(e.getX(),e.getY())
+                            ? flying : render(null,e.getX(),e.getY());
                     if (hit!=null) open.accept(hit);
                 }
                 return true;
@@ -80,7 +114,9 @@ final class CylinderView extends View {
 
     void reset() {
         yaw = 0;
-        zoom = 1;
+        zoom = startingZoom;
+        flying = null;
+        nextFlight = android.os.SystemClock.uptimeMillis()+2000;
         vertical = 0;
         invalidate();
     }
@@ -99,20 +135,124 @@ final class CylinderView extends View {
         return true;
     }
 
-    private void load(File file) {
+    private void load(File file,int target) {
         if (failed.contains(file) || !pending.add(file)) return;
         loader.execute(() -> {
-            Bitmap bitmap = decoder.decode(file,sample);
+            Bitmap bitmap = decoder.decode(file,target);
             post(() -> {
                 pending.remove(file);
-                if (bitmap==null) failed.add(file);
-                else cache.put(file,bitmap);
+                if (loader.isShutdown()) return;
+                if (bitmap == null) failed.add(file);
+                else if (visible.containsKey(file)) {
+                    cache.put(file,bitmap);
+                    decoded.put(file,target);
+                }
                 invalidate();
             });
         });
     }
 
-    @Override protected void onDraw(Canvas canvas) { render(canvas,0,0); }
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        updatePlayback();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        updatePlayback();
+    }
+
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        updatePlayback();
+    }
+
+    private void updatePlayback() {
+        flying=null;
+        active = hasWindowFocus() && getWindowVisibility()==VISIBLE;
+        if (!active) for (CylinderVideo player : players) player.bind(null);
+        invalidate();
+    }
+
+    private CylinderVideo playerFor(File file) {
+        for (CylinderVideo player : players) if (file.equals(player.file())) return player;
+        return null;
+    }
+
+    private void prioritize() {
+        order.clear();
+        order.addAll(visible.keySet());
+        order.sort(Comparator.comparingDouble(distance::get));
+        int targetLimit = PanelQuality.target(Float.MAX_VALUE,order.size(),budget);
+        List<File> wanted = new ArrayList<>();
+        for (File file : order) {
+            int target = Math.min(targetLimit,PanelQuality.target(visible.get(file),1,budget));
+            if (pending.size()<3 && decoded.getOrDefault(file,0)!=target) load(file,target);
+            if (active && videos.contains(file) && wanted.size()<players.size()) wanted.add(file);
+        }
+        for (CylinderVideo player : players) if (!wanted.contains(player.file())) player.bind(null);
+        for (File file : wanted) {
+            if (playerFor(file)!=null) continue;
+            for (CylinderVideo player : players) if (player.file()==null) {
+                player.bind(file);
+                break;
+            }
+        }
+    }
+
+    @Override protected void dispatchDraw(Canvas canvas) {
+        visible.clear();
+        distance.clear();
+        render(canvas,0,0);
+        prioritize();
+        if (active && flyPeriod>0) drawFlight(canvas);
+    }
+
+    private void drawFlight(Canvas canvas) {
+        long now=android.os.SystemClock.uptimeMillis();
+        if (now>=nextFlight) {
+            for (File file : order) {
+                if (!videos.contains(file) && cache.get(file)!=null) {
+                    flying=file;
+                    flightStart=now;
+                    break;
+                }
+            }
+            nextFlight=now+flyPeriod;
+        }
+        float t=(now-flightStart)/3600f;
+        Bitmap image=flying==null ? null : cache.get(flying);
+        if (image==null || t>=1f) {
+            flying=null;
+            postInvalidateDelayed(Math.max(1,nextFlight-now));
+            return;
+        }
+        // Approach the viewer along the camera axis, fading before the near plane.
+        float scale=Math.min((float)getWidth()/image.getWidth(),(float)getHeight()/image.getHeight())
+                * .35f/(1f-.90f*t);
+        float w=image.getWidth()*scale, h=image.getHeight()*scale;
+        float x=getWidth()/2f, y=getHeight()/2f;
+        flightBounds.set(x-w/2,y-h/2,x+w/2,y+h/2);
+        paint.setAlpha(Math.round(255*flyOpacity*Math.min(1f,Math.min(t*6,(1-t)*5))));
+        canvas.drawBitmap(image,null,flightBounds,paint);
+        paint.setAlpha(255);
+        postInvalidateOnAnimation();
+    }
+
+    private void drawPanel(Canvas canvas,File file,Bitmap image) {
+        CylinderVideo player = videos.contains(file) ? playerFor(file) : null;
+        if (player!=null && player.getWidth()>0 && player.getHeight()>0) {
+            // Drawing the TextureView also initializes its SurfaceTexture.
+            canvas.save();
+            canvas.concat(projection);
+            canvas.scale((float)image.getWidth()/player.getWidth(),(float)image.getHeight()/player.getHeight());
+
+            drawChild(canvas,player,getDrawingTime());
+            canvas.restore();
+            if (player.showing()) return;
+        }
+        canvas.drawBitmap(image,projection,paint);
+    }
 
     // Drawing and hit testing use the same homography, including after zoom.
     private File render(Canvas canvas,float x,float y) {
@@ -126,14 +266,19 @@ final class CylinderView extends View {
                 int index=layout.index(row,col);
                 if(index<0) continue;
                 File file=tiles[index];
-                Bitmap image=cache.get(file);
-                if(image==null){
-                    if(canvas!=null) load(file);
-                    continue;
+                float center=(2*row+1-rows)*half-vertical;
+                float far=cos+half*Math.abs(sin);
+                if ((Math.abs(center)-half)*f>cy*far) continue;
+                if (canvas!=null) {
+                    float near=Math.max(.1f,cos-half*Math.abs(sin));
+                    float pixels=2*half*f/(near*near);
+                    visible.merge(file,pixels,Math::max);
+                    distance.merge(file,(float)(angle*angle+center*center),Math::min);
                 }
+                Bitmap image=cache.get(file);
+                if (image==null) continue;
                 float w=image.getWidth(), h=image.getHeight();
                 float scale=half*(1-2*gap)/Math.max(w,h);
-                float center=(2*row+1-rows)*half-vertical;
                 for(int i=0;i<8;i+=2){
                     boolean right=i==2||i==4, bottom=i>=4;
                     src[i]=right?w:0;
@@ -144,7 +289,7 @@ final class CylinderView extends View {
                     dst[i+1]=cy+(center+(bottom?1:-1)*h*scale)*perspective;
                 }
                 if(!projection.setPolyToPoly(src,0,dst,0,4)) continue;
-                if(canvas!=null) canvas.drawBitmap(image,projection,paint);
+                if(canvas!=null) drawPanel(canvas,file,image);
                 else if(projection.invert(inverse)){
                     touch[0]=x;
                     touch[1]=y;
@@ -156,9 +301,8 @@ final class CylinderView extends View {
         return null;
     }
 
-
-
     @Override protected void onDetachedFromWindow(){
+        for (CylinderVideo player : players) player.bind(null);
         loader.shutdownNow();
         cache.evictAll();
         super.onDetachedFromWindow();

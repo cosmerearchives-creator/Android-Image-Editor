@@ -521,8 +521,12 @@ float hash13(vec3 p){
  return fract((p.x+p.y)*p.z);
 }
 vec4 liveGalleryPixel(vec2 tc){
-    vec4 still=texture(panorama,tc);
-    if(tc.y<.25||tc.y>=.75)return still;
+    if(tc.y<.25||tc.y>=.75)return vec4(0.);
+    // Existing saved cylinders have transparent caps. New ones use all rows.
+    ivec2 dimensions=textureSize(panorama,0);
+    vec2 sampleUV=tc;
+    if(dimensions.x==4*dimensions.y)sampleUV.y=(tc.y-.25)*2.;
+    vec4 still=texture(panorama,sampleUV);
     int col=clamp(int(floor(tc.x*float(galleryColumns))),0,galleryColumns-1);
     int row=clamp(int(floor((tc.y-.25)*2.*float(galleryRows))),0,galleryRows-1);
     int tile=row*galleryColumns+col;
@@ -683,7 +687,7 @@ void main(){
         return sphereProgram!=0;
     }
     void uploadSphere(const std::vector<uint8_t>& rgba,int width,int height){
-        if(width<1||height<1||width>4096||height>4096||
+        if(width<1||height<1||(width>4096 && !(width==5760 && height==1440))||height>4096||
            rgba.size()!=size_t(width)*height*4u)return;
         if(sphereTexture)glDeleteTextures(1,&sphereTexture);
         glGenTextures(1,&sphereTexture);

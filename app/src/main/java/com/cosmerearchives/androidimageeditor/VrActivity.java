@@ -19,11 +19,12 @@ import java.io.IOException;
 /** Native OpenXR renderer with system image picker for local, offline VR viewing. */
 public final class VrActivity extends Activity {
     private String pool;
+    Pools.Cylinder design;
     private Pools groups = new Pools();
 
     public int poolActive() { return inPool() ? 1 : 0; }
-    boolean inPool() { return pool != null; }
-    File[] filterPool(File[] files) { return groups.filter(pool, files); }
+    boolean inPool() { return pool != null || design != null; }
+    File[] filterPool(File[] files) { return design==null ? groups.filter(pool,files) : groups.resolve(design,files); }
 
     public void openLibrary() {
         runOnUiThread(() -> {
@@ -76,7 +77,7 @@ public final class VrActivity extends Activity {
     }
     @SuppressWarnings("unused")
     public int galleryRadiusCm(){
-        return BatchStore.radiusCm(getApplicationContext());
+        return BatchStore.radiusCm(this);
     }
     @SuppressWarnings("unused")
     public int gallerySceneryDetail(){
@@ -181,6 +182,18 @@ public final class VrActivity extends Activity {
     public void adjustGallerySetting(int control){
         int field=control/2;
         int change=control%2==0?-1:1;
+        if (design!=null) {
+            // The headset can adjust this session without overwriting Studio or global settings.
+            switch (field) {
+                case 0: design.spacing=Math.max(0,Math.min(12,design.spacing+change)); break;
+                case 1: design.density=Math.max(1,Math.min(6,design.density+change)); break;
+                case 2: design.repeats=Math.max(1,Math.min(8,design.repeats+change)); break;
+                case 3: design.radius=Math.max(250,Math.min(500,design.radius+25*change)); break;
+                case 4: design.interval=Math.max(0,Math.min(120,design.interval+12*change)); break;
+                case 5: design.opacity=Math.max(10,Math.min(100,design.opacity+10*change)); break;
+            }
+            return;
+        }
         int[] settings=BatchStore.layout(getApplicationContext());
         if(field==0){
             BatchStore.saveLayout(this,Math.max(0,Math.min(12,settings[0]+change)),settings[1]);
@@ -845,10 +858,14 @@ public final class VrActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         pool = getIntent().getStringExtra("pool");
-        if (inPool()) {
+        String name=getIntent().getStringExtra("cylinder");
+        if (pool!=null || name!=null) {
             try {
                 groups = Pools.decode(new android.util.AtomicFile(new File(getFilesDir(),"public-pools")).readFully());
-                if (!groups.names().contains(pool)) throw new IOException();
+                if (name!=null) {
+                    design=groups.cylinders.get(name);
+                    if (design==null) throw new IOException();
+                } else if (!groups.names().contains(pool)) throw new IOException();
             } catch (IOException e) {
                 Toast.makeText(this, "Pool unavailable", Toast.LENGTH_LONG).show();
                 finish();

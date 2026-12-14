@@ -18,6 +18,17 @@ public final class CylinderLayoutTest {
                 if (expected != size || layout.index(0, 0) != 0) throw new AssertionError("Missing tile");
             }
         }
-        System.out.println("Cylinder layout checks passed");
+        long budget = 48L << 20;
+        if (PanelQuality.target(1800,1,budget)!=2048 || PanelQuality.target(810,6,budget)!=1024)
+            throw new AssertionError("Zoom resolution");
+        for (int n : new int[]{1, 3, 9, 16, 75, 500}) {
+            int target = PanelQuality.target(1800,n,budget);
+            if (4L*target*target*n > budget) throw new AssertionError("Cache budget");
+            for (int edge : new int[]{64, 413, 1000, 1025, 1600, 2048}) {
+                int sample = PanelQuality.sample(edge,target);
+                if (edge/sample < Math.min(edge,target)) throw new AssertionError("Lost detail");
+            }
+        }
+        System.out.println("Cylinder layout and resolution checks passed");
     }
 }

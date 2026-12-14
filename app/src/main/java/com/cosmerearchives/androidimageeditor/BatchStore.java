@@ -32,11 +32,13 @@ public final class BatchStore {
     private static final String PHOTO="source.png",DEPTH="depth.png";
     private static final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     public static int[] layout(Context ctx){
+        if (ctx instanceof VrActivity vr && vr.design!=null) return new int[]{vr.design.spacing,vr.design.density};
         android.content.SharedPreferences prefs=ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE);
         return new int[]{prefs.getInt("spacing",2),prefs.getInt("density",3)};
     }
     /** Display copies only; original media files are never duplicated. */
     public static int galleryMultiplier(Context ctx){
+        if (ctx instanceof VrActivity vr && vr.design!=null) return vr.design.repeats;
         return Math.max(1,Math.min(8,ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE)
             .getInt("multiplier",1)));
     }
@@ -47,8 +49,11 @@ public final class BatchStore {
     }
     /** Stable shuffle keeps the image atlas aligned with its depth atlas. */
     static File[] sphereTiles(Context ctx,File[] originals){
+        return sphereTiles(originals,galleryMultiplier(ctx));
+    }
+    static File[] sphereTiles(File[] originals,int repeats){
         if(originals.length==0)return originals;
-        int desired=Math.min(MAX_MULTIPLIED_TILES,originals.length*galleryMultiplier(ctx));
+        int desired=Math.min(MAX_MULTIPLIED_TILES,originals.length*repeats);
         desired=Math.max(originals.length,desired);
         java.util.ArrayList<File> tiles=new java.util.ArrayList<>(desired);
         tiles.addAll(Arrays.asList(originals));
@@ -60,11 +65,13 @@ public final class BatchStore {
     }
     /** 0 disables motion; other values are seconds between fly-through starts. */
     public static int flyInterval(Context ctx){
+        if (ctx instanceof VrActivity vr && vr.design!=null) return vr.design.interval;
         int value=ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE)
             .getInt("flyInterval",24);
         return value==0?0:Math.max(12,Math.min(120,value));
     }
     public static int flyOpacityPercent(Context ctx){
+        if (ctx instanceof VrActivity vr && vr.design!=null) return vr.design.opacity;
         return Math.max(10,Math.min(100,ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE)
             .getInt("flyOpacityPercent",100)));
     }
@@ -77,6 +84,7 @@ public final class BatchStore {
             .putInt("flyOpacityPercent",Math.max(10,Math.min(100,percent))).apply();
     }
     public static int radiusCm(Context ctx){
+        if (ctx instanceof VrActivity vr && vr.design!=null) return vr.design.radius;
         return ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE)
             .getInt("radiusCm",300);
     }
@@ -523,7 +531,11 @@ public final class BatchStore {
             if(progress!=null)progress.accept((i+1)*100/items.length);
         }
     }
-    private static Bitmap produce(Context ctx,boolean spherical,boolean depths,
+    // The live color texture stores only the 4:1 photo band. Its pixel count
+    // stays below the old 4096 x 2048 atlas, half of which was transparent.
+    private static final int BAND_WIDTH=5760, BAND_HEIGHT=1440;
+
+    private static Bitmap produce(Context ctx,boolean spherical,boolean depths,boolean compact,
                                   IntConsumer progress)throws IOException{
         File[] originals=entries(ctx);
         if(originals.length==0)throw new IOException("Import images first");
@@ -533,27 +545,29 @@ public final class BatchStore {
                               Math.max(1,(int)Math.ceil(Math.sqrt(list.length)));
         // Keep small walls small instead of allocating 64 MiB for one image.
         final int side=Math.min(3072,Math.max(1024,columns*512));
-        final int width=spherical?(depths?2048:4096):depths?1024:side;
-        final int height=spherical?(depths?1024:2048):depths?1024:side;
+        final int width=compact?BAND_WIDTH:spherical?(depths?2048:4096):depths?1024:side;
+        final int height=compact?BAND_HEIGHT:spherical?(depths?1024:2048):depths?1024:side;
         Bitmap atlas=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
         int rows=(list.length+columns-1)/columns;
         Canvas canvas=new Canvas(atlas);
         if(!spherical){
             drawTiles(ctx,list,canvas,width,height,columns,rows,depths,false,progress);
         }else{
-            // The ceiling and floor belong to the chosen environment.
-            // All pictures live on the wall, which occupies the central 50%
-            // of the atlas. Leave the caps fully transparent.
             canvas.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);
-            canvas.save();
-            canvas.translate(0,height/4);
-            canvas.clipRect(0,0,width,height/2);
             int density=layout(ctx)[1];
             int wallColumns=Math.max(1,(int)Math.ceil(Math.sqrt(list.length*density)));
             int wallRows=(list.length+wallColumns-1)/wallColumns;
-            drawTiles(ctx,list,canvas,width,height/2,wallColumns,wallRows,
-                depths,true,progress);
-            canvas.restore();
+            if(compact){
+                drawTiles(ctx,list,canvas,width,height,wallColumns,wallRows,false,true,progress);
+            }else{
+                // Depth maps and PNG exports keep their original 2:1 layout.
+                canvas.save();
+                canvas.translate(0,height/4);
+                canvas.clipRect(0,0,width,height/2);
+                drawTiles(ctx,list,canvas,width,height/2,wallColumns,wallRows,
+                    depths,true,progress);
+                canvas.restore();
+            }
         }
         return atlas;
     }
@@ -562,13 +576,18 @@ public final class BatchStore {
         File output=spherical?sphere(ctx):wall(ctx);
         File outputDepth=spherical?sphereDepth(ctx):wallDepth(ctx);
         if(!(ctx instanceof VrActivity vr && vr.inPool()) && output.isFile()&&outputDepth.isFile()){
-            progress.accept(100);
-            return;
+            BitmapFactory.Options bounds=new BitmapFactory.Options();
+            bounds.inJustDecodeBounds=true;
+            if(spherical)BitmapFactory.decodeFile(output.getPath(),bounds);
+            if(!spherical || bounds.outWidth==BAND_WIDTH){
+                progress.accept(100);
+                return;
+            }
         }
-        Bitmap photo=produce(ctx,spherical,false,p->
+        Bitmap photo=produce(ctx,spherical,false,spherical,p->
             progress.accept(Math.min(75,p*3/4)));
         try{savePng(photo,output);}finally{photo.recycle();}
-        Bitmap depth=produce(ctx,spherical,true,p->
+        Bitmap depth=produce(ctx,spherical,true,false,p->
             progress.accept(75+Math.min(25,p/4)));
         try{savePng(depth,outputDepth);}finally{depth.recycle();}
         progress.accept(100);
@@ -761,6 +780,15 @@ public final class BatchStore {
                               IntConsumer progress)throws IOException{
         File file=spherical?sphere(ctx):wall(ctx);
         if(!file.isFile())throw new IOException("Generate a gallery first");
+        if(spherical){
+            Bitmap image=produce(ctx,true,false,false,progress);
+            try{
+                if(!image.compress(Bitmap.CompressFormat.PNG,100,stream))
+                    throw new IOException("Could not export gallery");
+                stream.flush();
+            }finally{image.recycle();}
+            return;
+        }
         long written=0;
         try(InputStream in=new FileInputStream(file)){
             byte[] buffer=new byte[65536];int n;

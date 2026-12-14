@@ -109,7 +109,7 @@ bool batchPixels(JNIEnv* env,jobject activity,bool spherical,bool depth,
     jint dims[2]{};
     if(size>=3)env->GetIntArrayRegion(pixels,0,2,dims);
     width=dims[0];height=dims[1];
-    if(width<=0||height<=0||width>4096||height>4096||
+    if(width<=0||height<=0||(width>4096 && !(width==5760 && height==1440))||height>4096||
        int64_t(width)*height+2!=size){
         env->DeleteLocalRef(pixels);return false;
     }

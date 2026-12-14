@@ -177,9 +177,15 @@ final class PrivateStore implements AutoCloseable {
         save(new File(folder, "pools"), VaultCipher.seal(key(), "pools", pools.encode()));
     }
 
-    Bitmap decode(File file, BitmapFactory.Options options) throws Exception {
+    Bitmap decode(File file, int target) throws Exception {
         byte[] data = VaultCipher.open(key(), file.getName(), Files.readAllBytes(file.toPath()));
-        try { return BitmapFactory.decodeByteArray(data, 0, data.length, options); }
+        try {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data,0,data.length,options);
+            PhotoLibrary.fitDecode(options,target);
+            return BitmapFactory.decodeByteArray(data,0,data.length,options);
+        }
         finally { Arrays.fill(data, (byte)0); }
     }
 
