@@ -23,6 +23,22 @@ final class SubjectModel implements AutoCloseable {
     }
 
     float[] predict(int[] pixels,int width,int height) throws OrtException {
+        float[] mask=infer(pixels,width,height);
+        if (portrait) return mask;
+        // The general model has a fixed input size. Average both orientations to
+        // reduce asymmetric edge errors without changing the source pixels.
+        int[] reflected=new int[pixels.length];
+        for (int y=0;y<height;y++) for (int x=0;x<width;x++)
+            reflected[y*width+x]=pixels[y*width+width-1-x];
+        float[] second=infer(reflected,width,height);
+        for (int y=0;y<height;y++) for (int x=0;x<width;x++) {
+            int i=y*width+x;
+            mask[i]=(mask[i]+second[y*width+width-1-x])*.5f;
+        }
+        return mask;
+    }
+
+    private float[] infer(int[] pixels,int width,int height) throws OrtException {
         int n=width*height;
         FloatBuffer rgb=FloatBuffer.allocate(3*n);
         float[] mean=portrait ? new float[]{.5f,.5f,.5f} : new float[]{.485f,.456f,.406f};

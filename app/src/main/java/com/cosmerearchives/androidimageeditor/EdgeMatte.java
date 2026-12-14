@@ -40,19 +40,24 @@ final class EdgeMatte {
         return c[i]*((pixel>>16)&255)+c[i+1]*((pixel>>8)&255)+c[i+2]*(pixel&255)+c[i+3];
     }
 
-    void apply(int[] row,int y,int h) {
-        float v=Math.max(0,(y+.5f)*height/h-.5f);
+    float coverage(float x,float y,int pixel) {
+        float v=Math.min(height-1,Math.max(0,y*height-.5f));
         int top=(int)v,bottom=Math.min(height-1,top+1);
         float fy=v-top;
-        for(int x=0;x<row.length;x++){
-            float u=Math.max(0,(x+.5f)*width/row.length-.5f);
-            int left=(int)u,right=Math.min(width-1,left+1),p=row[x];
-            float fx=u-left;
-            int tl=(top*width+left)*4,tr=(top*width+right)*4;
-            int bl=(bottom*width+left)*4,br=(bottom*width+right)*4;
-            float a=(alpha(tl,p)*(1-fx)+alpha(tr,p)*fx)*(1-fy)
-                    +(alpha(bl,p)*(1-fx)+alpha(br,p)*fx)*fy;
-            int opacity=Math.round((p>>>24)*Math.max(0,Math.min(1,(a-.025f)/.95f)));
+        float u=Math.min(width-1,Math.max(0,x*width-.5f));
+        int left=(int)u,right=Math.min(width-1,left+1);
+        float fx=u-left;
+        int tl=(top*width+left)*4,tr=(top*width+right)*4;
+        int bl=(bottom*width+left)*4,br=(bottom*width+right)*4;
+        float a=(alpha(tl,pixel)*(1-fx)+alpha(tr,pixel)*fx)*(1-fy)
+                +(alpha(bl,pixel)*(1-fx)+alpha(br,pixel)*fx)*fy;
+        return Math.max(0,Math.min(1,(a-.025f)/.95f));
+    }
+
+    void apply(int[] row,int y,int h) {
+        for (int x=0;x<row.length;x++) {
+            int p=row[x];
+            int opacity=Math.round((p>>>24)*coverage((x+.5f)/row.length,(y+.5f)/h,p));
             row[x]=opacity==0 ? 0 : (opacity<<24)|(p&0xffffff);
         }
     }

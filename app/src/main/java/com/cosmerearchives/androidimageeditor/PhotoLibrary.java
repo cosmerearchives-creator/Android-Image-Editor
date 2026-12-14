@@ -729,6 +729,12 @@ final class PhotoLibrary implements AutoCloseable {
         return BitmapFactory.decodeFile(path,opts);
     }
 
+    private BatchStore.Source cutoutSource(File source) {
+        return () -> original(source).isFile() ? openOriginal(source)
+                : vault!=null ? vault.previewStream(source)
+                : new java.io.FileInputStream(new File(source,"source.png"));
+    }
+
     private void cutouts(List<File> targets) {
         if (busy || targets.isEmpty()) return;
         busy=true;
@@ -745,7 +751,7 @@ final class PhotoLibrary implements AutoCloseable {
         });
         io.execute(() -> {
             Map<File,File> results=new LinkedHashMap<>();
-            int reduced=0;
+            CutoutMask single=null;
             String error=null;
             try (BackgroundRemoval tool=new BackgroundRemoval(host,cancel)) {
                 for (int i=0;i<targets.size();i++) {
@@ -757,13 +763,15 @@ final class PhotoLibrary implements AutoCloseable {
                             progress.setMessage("Photo "+index+" of "+targets.size()+" · Original stays unchanged");
                     });
                     try {
-                        File copy=tool.create(() -> original(source).isFile() ? openOriginal(source)
-                                : vault!=null ? vault.previewStream(source)
-                                : new java.io.FileInputStream(new File(source,"source.png")),vault);
+                        BatchStore.Source input=cutoutSource(source);
+                        CutoutMask mask=tool.analyze(input);
+                        File copy=tool.save(input,vault,mask);
                         if (!source.equals(copy)) {
                             results.put(source,copy);
-                            if (tool.reduced) reduced++;
+                            if (targets.size()==1) single=mask;
                         }
+                    } catch (BackgroundRemoval.FullSizeException e) {
+                        error="This photo couldn’t be decoded at full size. Original kept.";
                     } catch (Exception e) {
                         error="Couldn’t isolate or save the subject. Try a clearer photo or check free space.";
                     }
@@ -774,7 +782,7 @@ final class PhotoLibrary implements AutoCloseable {
                 error="Background removal is unavailable on this device.";
             }
             String status=cancel.get() ? "Stopped" : error;
-            int smaller=reduced;
+            CutoutMask resultMask=single;
             host.runOnUiThread(() -> {
                 if (closed) return;
                 busy=false;
@@ -792,13 +800,185 @@ final class PhotoLibrary implements AutoCloseable {
                 refresh();
                 if (!visible) return;
                 String report=results.size()+" of "+targets.size()+" cutouts saved";
-                if (smaller>0) report+=" · "+smaller+" reduced for memory";
                 if (targets.size()==1 && !results.isEmpty()) {
-                    preview(results.values().iterator().next(),targets.get(0));
-                    message(smaller>0 ? report : "Transparent PNG saved · Original kept");
+                    preview(results.values().iterator().next(),targets.get(0),resultMask);
+                    message(original(targets.get(0)).isFile() ? "Full-size PNG saved · Original kept"
+                            : "PNG saved from the only available preview");
                 } else message(status==null ? report : status+" · "+report);
             });
         });
+    }
+
+    private final class Refiner {
+        private final File source;
+        private final CutoutMask mask;
+        private final Dialog previous;
+        private final Dialog dialog=new Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        private final RefineView view=new RefineView(host,this::stroke);
+        private final TextView hint=label("",14);
+        private final LinearLayout panel=new LinearLayout(host);
+        private final Button undo=button("Undo",v -> undo());
+        private final Button save=button("Save copy",v -> save());
+        private final Button cancel=button("Cancel",v -> dialog.dismiss());
+        private final Button[] modes=new Button[3];
+        private final AtomicBoolean stopped=new AtomicBoolean();
+        private Bitmap input;
+        private final int initial;
+        private boolean working;
+
+        Refiner(File source,CutoutMask mask,Dialog previous) {
+            this.source=source;
+            this.mask=new CutoutMask(mask);
+            this.previous=previous;
+            initial=mask.edits.size();
+        }
+
+        void open() {
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setFitsSystemWindows(true);
+            panel.setBackgroundColor(0xff10131b);
+            panel.setPadding(dp(10),dp(12),dp(10),dp(12));
+            save.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff5453bc));
+            row(panel,cancel,undo,save);
+            hint.setGravity(Gravity.CENTER);
+            hint.setMinLines(2);
+            hint.setPadding(0,dp(6),0,dp(6));
+            panel.addView(hint);
+            panel.addView(view,new LinearLayout.LayoutParams(-1,0,1));
+            CheckBox ghost=new CheckBox(host);
+            ghost.setText("Show removed areas faintly");
+            ghost.setTextColor(Color.WHITE);
+            ghost.setChecked(true);
+            ghost.setOnCheckedChangeListener((b,on) -> { view.ghost=on; view.invalidate(); });
+            panel.addView(ghost);
+            LinearLayout size=new LinearLayout(host);
+            size.setGravity(Gravity.CENTER_VERTICAL);
+            size.addView(label("Size",15));
+            SeekBar slider=new SeekBar(host);
+            slider.setContentDescription("Brush radius");
+            slider.setMin(3);
+            slider.setMax(120);
+            slider.setProgress(view.size);
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar s,int value,boolean user) { view.size=value; }
+                public void onStartTrackingTouch(SeekBar s) {}
+                public void onStopTrackingTouch(SeekBar s) {}
+            });
+            size.addView(slider,new LinearLayout.LayoutParams(0,dp(48),1));
+            panel.addView(size);
+            modes[0]=button("Restore",v -> selectTool(CutoutMask.Tool.RESTORE));
+            modes[1]=button("Erase",v -> selectTool(CutoutMask.Tool.ERASE));
+            modes[2]=button("Recheck",v -> selectTool(CutoutMask.Tool.RECHECK));
+            row(panel,modes[2],modes[0],modes[1]);
+            dialog.setContentView(panel);
+            show(dialog);
+            dialog.setOnDismissListener(d -> { stopped.set(true); dialogs.remove(dialog); });
+            selectTool(CutoutMask.Tool.RECHECK);
+            render(null,null,0);
+        }
+
+        private void selectTool(CutoutMask.Tool tool) {
+            view.tool=tool;
+            for (int i=0;i<modes.length;i++) {
+                modes[i].setSelected(i==tool.ordinal());
+                modes[i].setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                        i==tool.ordinal() ? 0xff5453bc : 0xff303849));
+            }
+            if (!working) hint.setText((tool==CutoutMask.Tool.RECHECK ?
+                    "Tap an area to analyze it again." : tool==CutoutMask.Tool.RESTORE ?
+                    "Paint back the original." : "Paint away the background.")+
+                    " Use two fingers to zoom and pan.");
+        }
+
+        private void working(boolean on,String text) {
+            working=on;
+            view.setEnabled(!on && input!=null);
+            undo.setEnabled(!on && mask.edits.size()>initial);
+            save.setEnabled(!on && mask.edits.size()>initial);
+            undo.setAlpha(undo.isEnabled() ? 1f : .45f);
+            save.setAlpha(save.isEnabled() ? 1f : .45f);
+            if (text!=null) hint.setText(text);
+            else selectTool(view.tool);
+        }
+
+        private void stroke(CutoutMask.Tool tool,float[] points,float radius) {
+            if (working) return;
+            if (tool==CutoutMask.Tool.RECHECK &&
+                    mask.edits.stream().filter(edit -> edit.detail!=null).count()>=6) {
+                hint.setText("Six local passes used. Continue with Restore or Erase.");
+                return;
+            }
+            render(tool,points,radius);
+        }
+
+        private void undo() {
+            if (working || mask.edits.size()<=initial) return;
+            render(null,null,-1);
+        }
+
+        private void render(CutoutMask.Tool mode,float[] points,float radius) {
+            working(true,mode==CutoutMask.Tool.RECHECK ? "Rechecking this area…" : "Updating cutout…");
+            io.execute(() -> {
+                if (stopped.get()) return;
+                CutoutMask next=new CutoutMask(mask);
+                String problem=null;
+                Bitmap result=null;
+                try {
+                    if (input==null) input=BackgroundRemoval.workingImage(cutoutSource(source));
+                    if (radius<0) next.edits.remove(next.edits.size()-1);
+                    else if (mode==CutoutMask.Tool.RECHECK) {
+                        try (BackgroundRemoval tool=new BackgroundRemoval(host,stopped)) {
+                            CutoutMask.Stroke detail=tool.recheck(input,points[0],points[1],radius);
+                            if (detail!=null) next.edits.add(detail);
+                            else problem="No clear edge found. Try a larger circle or paint manually.";
+                        }
+                    } else if (mode!=null) next.edits.add(new CutoutMask.Stroke(mode,points,radius));
+                    if (problem==null) result=BackgroundRemoval.preview(input,next,stopped);
+                } catch (Exception | OutOfMemoryError | LinkageError e) {
+                    problem="Couldn’t update the cutout. Try a manual correction.";
+                }
+                Bitmap edited=result;
+                String error=problem;
+                host.runOnUiThread(() -> {
+                    if (closed || !dialog.isShowing()) return;
+                    if (edited!=null) {
+                        mask.edits.clear();
+                        mask.edits.addAll(next.edits);
+                        view.display(input,edited);
+                    }
+                    working(false,error);
+                });
+            });
+        }
+
+        private void save() {
+            if (working || closed) return;
+            working(true,"Saving full-size PNG…");
+            dialog.setCancelable(false);
+            cancel.setEnabled(false);
+            io.execute(() -> {
+                File copy=null;
+                try (BackgroundRemoval tool=new BackgroundRemoval(host,stopped)) {
+                    copy=tool.save(cutoutSource(source),vault,mask);
+                } catch (Exception | OutOfMemoryError e) { /* Keep the draft available to retry. */ }
+                File result=copy;
+                host.runOnUiThread(() -> {
+                    if (closed || !dialog.isShowing()) return;
+                    if (result==null || result.equals(source)) {
+                        cancel.setEnabled(true);
+                        dialog.setCancelable(true);
+                        working(false,"Couldn’t save. Check free space and keep some subject and transparency.");
+                        return;
+                    }
+                    dialog.dismiss();
+                    previous.dismiss();
+                    if (!poolError) update(() -> pools.inherit(source.getName(),result.getName()));
+                    else refresh();
+                    preview(result,source,mask);
+                    message("Refined PNG saved · Original kept");
+                });
+            });
+        }
     }
 
     private void checkerboard(ImageView photo) {
@@ -816,9 +996,9 @@ final class PhotoLibrary implements AutoCloseable {
         photo.setBackground(bg);
     }
 
-    private void preview(File entry) { preview(entry,null); }
+    private void preview(File entry) { preview(entry,null,null); }
 
-    private void preview(File entry,File before) {
+    private void preview(File entry,File before,CutoutMask mask) {
         if (busy) return;
         ImageView photo = new ImageView(host);
         photo.setBackgroundColor(Color.BLACK);
@@ -867,6 +1047,11 @@ final class PhotoLibrary implements AutoCloseable {
             LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-2,1);
             size.rightMargin=dp(8);
             tools.addView(action,size);
+            if (mask!=null) {
+                Button refine=button("Refine",v -> new Refiner(before,mask,dialog).open());
+                refine.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff5453bc));
+                tools.addView(refine,new LinearLayout.LayoutParams(0,-2,1));
+            }
         }
         tools.addView(remove);
         frame.addView(tools,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));

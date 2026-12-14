@@ -10,7 +10,11 @@ GitHub's public latest stable release endpoint is checked at launch and through 
 
 Open a photo and tap **Remove background**. The gallery saves a transparent PNG alongside the untouched original in the same gallery and pools. Use **Show original** and **Show cutout** to compare, **Delete PNG** to remove the result or **Save PNG** to export. Private cutouts are encrypted until explicitly exported. Identical PNGs reuse the existing gallery entry.
 
-For a batch, use **Select → Cut out**. Videos are skipped. Cancel stops further processing and keeps finished copies. Large photos may produce smaller PNGs to fit device memory. A legacy photo with only a preview uses that preview. Complex backgrounds, overlapping subjects and fine edges can need review.
+For a single photo, tap **Refine** on the result. Use **Recheck** to tap a problem area. The model analyzes a crop with surrounding context and blends its new mask inside the circle. Up to six local passes can be kept per edit. **Restore** paints back original pixels and **Erase** removes them. Adjust **Size**, pinch to zoom and pan with two fingers. Turn off **Show removed areas faintly** to inspect transparency. **Undo** reverses the last change and **Save copy** keeps both the automatic and corrected results. To start over later, open the original and run **Remove background** again.
+
+For a batch, use **Select → Cut out**. Videos are skipped. Cancel stops further processing and keeps finished copies. Refinement is available after a single-photo operation.
+
+The display and mask analysis use smaller images. The saved PNG uses the full dimensions of the available source and lossless 8-bit RGBA encoding. Large photos are processed in strips. If full-size decoding fails the app skips the photo. For legacy preview-only entries, reimport the original first to recover its resolution. HDR, higher bit depth, embedded color profiles and original metadata are not carried into the PNG. Complex backgrounds, overlapping subjects and fine edges can need review.
 
 Processing runs offline using ONNX Runtime. Detected faces use MODNet for portrait matting, with U²-NetP for general subjects. See [model sources and hashes](app/src/main/assets/cutout/NOTICE.txt).
 

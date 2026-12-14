@@ -267,10 +267,13 @@ public final class BatchStore {
         }
     }
 
-    static File saveCutout(Context context, Bitmap bitmap) throws Exception {
+    static File saveCutout(Context context, MediaRecord.Encoder encoder) throws Exception {
         File raw=File.createTempFile("cutout",".tmp",root(context));
         try {
-            savePng(bitmap,raw);
+            try (FileOutputStream out=new FileOutputStream(raw)) {
+                encoder.write(out);
+                out.getFD().sync();
+            }
             File[] result=new File[1];
             commitPhoto(context,raw,id -> result[0]=new File(root(context),id));
             return result[0];

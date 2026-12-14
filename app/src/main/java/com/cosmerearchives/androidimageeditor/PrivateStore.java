@@ -156,9 +156,13 @@ final class PrivateStore implements AutoCloseable {
     }
 
     File saveCutout(Bitmap bitmap) throws Exception {
-        String name=add(false,temp -> MediaRecord.encode(temp,out -> {
+        return saveCutout(out -> {
             if (!bitmap.compress(Bitmap.CompressFormat.PNG,100,out)) throw new IOException();
-        },key()));
+        });
+    }
+
+    File saveCutout(MediaRecord.Encoder encoder) throws Exception {
+        String name=add(false,temp -> MediaRecord.encode(temp,encoder,key()));
         return new File(folder,name);
     }
 
