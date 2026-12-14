@@ -16,11 +16,12 @@ final class PrivateStore implements AutoCloseable {
     private final File folder;
     private byte[] session;
 
-    enum Mode { CREATE, MIGRATE, UNLOCK }
+    enum Mode { CREATE, MIGRATE, UNLOCK, OPEN }
 
     static Mode mode(Context context) {
         File file = new File(new File(context.getNoBackupFilesDir(), ALIAS), "key");
         if (!file.exists()) return Mode.CREATE;
+        if (file.length() == 36) return Mode.OPEN;
         return file.length() == 60 ? Mode.MIGRATE : Mode.UNLOCK;
     }
 
@@ -43,7 +44,7 @@ final class PrivateStore implements AutoCloseable {
         File folder = new File(context.getNoBackupFilesDir(), ALIAS);
         if (!folder.isDirectory() && !folder.mkdir()) throw new IOException();
         File envelope = new File(folder, "key");
-        if (expected == Mode.UNLOCK) {
+        if (expected == Mode.UNLOCK || expected == Mode.OPEN) {
             return new PrivateStore(folder, GalleryKey.unwrap(password, Files.readAllBytes(envelope.toPath())));
         }
 
@@ -103,24 +104,67 @@ final class PrivateStore implements AutoCloseable {
         } finally { temp.delete(); }
     }
 
-    String add(Context context, Uri uri) throws Exception {
-        Bitmap image = BatchStore.decodeSelected(context, uri);
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    void changePassword(char[] password) throws Exception {
+        byte[] data = key().getEncoded();
         try {
-            if (!image.compress(Bitmap.CompressFormat.PNG, 100, buffer)) throw new IOException();
-        } finally { image.recycle(); }
+            byte[] wrapped = GalleryKey.wrap(password,data);
+            byte[] verified = GalleryKey.unwrap(password,wrapped);
+            try {
+                if (!MessageDigest.isEqual(data,verified)) throw new GeneralSecurityException();
+            } finally { Arrays.fill(verified,(byte)0); }
+            synchronized (this) {
+                if (session == null) throw new IOException();
+                save(new File(folder,"key"),wrapped);
+            }
+        } finally { Arrays.fill(data,(byte)0); }
+    }
 
-        byte[] data = buffer.toByteArray();
+    File original(File entry) { return new File(folder,entry.getName()+".original"); }
+    VideoSource video(File entry) throws IOException {
+        return new VideoSource(new MediaRecord(original(entry),key()));
+    }
+    InputStream export(File entry) throws IOException {
+        return new MediaRecord(original(entry),key()).stream();
+    }
+
+    String add(Context context, Uri uri, boolean video) throws Exception {
+        File temp = File.createTempFile("media",".tmp",folder);
         try {
+            byte[] hash;
+            try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+                if (in==null) throw new IOException();
+                hash = MediaRecord.write(temp,in,key());
+            }
             Mac digest = Mac.getInstance("HmacSHA256");
             digest.init(new SecretKeySpec(key().getEncoded(),"HmacSHA256"));
-            String name = android.util.Base64.encodeToString(digest.doFinal(data),
-                    android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP) + ".photo";
-            File file = new File(folder, name);
-            if (!file.exists()) save(file, VaultCipher.seal(key(), name, data));
+            String name = (video ? "clip-" : "still-") + android.util.Base64.encodeToString(
+                    digest.doFinal(hash),android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP) + ".photo";
+            File entry = new File(folder,name);
+            if (entry.exists() && original(entry).isFile()) return name;
+            Bitmap image;
+            if (video) {
+                android.media.MediaMetadataRetriever reader = new android.media.MediaMetadataRetriever();
+                try (VideoSource source = new VideoSource(new MediaRecord(temp,key()))) {
+                    reader.setDataSource(source);
+                    image = reader.getScaledFrameAtTime(0,
+                            android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,1280,1280);
+                } finally { reader.release(); }
+                if (image==null) throw new IOException("No video preview");
+            } else {
+                image = BatchStore.preview(() -> new MediaRecord(temp,key()).stream());
+            }
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            try {
+                if (!image.compress(Bitmap.CompressFormat.PNG,100,buffer)) throw new IOException();
+            } finally { image.recycle(); }
+            byte[] data = buffer.toByteArray();
+            try {
+                byte[] encrypted = VaultCipher.seal(key(),name,data);
+                if (!temp.renameTo(original(entry))) throw new IOException();
+                save(entry,encrypted);
+            } finally { Arrays.fill(data,(byte)0); }
             return name;
-        }
-        finally { Arrays.fill(data, (byte)0); }
+        } finally { temp.delete(); }
     }
 
     Pools readPools() throws Exception {
@@ -141,6 +185,8 @@ final class PrivateStore implements AutoCloseable {
 
     synchronized void remove(File file) throws IOException {
         if (session == null || !folder.equals(file.getParentFile()) ||
-                !file.getName().endsWith(".photo") || !file.delete()) throw new IOException();
+                !file.getName().endsWith(".photo")) throw new IOException();
+        if (original(file).exists() && !original(file).delete()) throw new IOException();
+        if (!file.delete()) throw new IOException();
     }
 }

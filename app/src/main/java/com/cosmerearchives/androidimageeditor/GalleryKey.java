@@ -21,6 +21,8 @@ final class GalleryKey {
     }
 
     static byte[] wrap(char[] password, byte[] key) throws GeneralSecurityException {
+        // Explicitly unlocked galleries retain a separate media key alongside their files.
+        if (password.length == 0) return ByteBuffer.allocate(36).putInt(0x4f50454e).put(key).array();
         byte[] salt = new byte[16];
         new SecureRandom().nextBytes(salt);
         byte[] sealed = VaultCipher.seal(derive(password, salt), PURPOSE, key);
@@ -28,6 +30,8 @@ final class GalleryKey {
     }
 
     static byte[] unwrap(char[] password, byte[] record) throws GeneralSecurityException {
+        if (record.length == 36 && password.length == 0 && ByteBuffer.wrap(record).getInt() == 0x4f50454e)
+            return Arrays.copyOfRange(record,4,36);
         if (record.length != 80 || ByteBuffer.wrap(record).getInt() != VERSION)
             throw new GeneralSecurityException("Unknown key format");
         return VaultCipher.open(derive(password, Arrays.copyOfRange(record,4,20)),

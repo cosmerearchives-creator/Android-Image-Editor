@@ -25,6 +25,7 @@ public final class MainActivity extends Activity {
     private PackageInfo installed;
     private File pending;
     private PhotoLibrary library;
+    File exporting;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -117,6 +118,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PhotoLibrary.SAVE && result == RESULT_OK && data != null &&
+                data.getData() != null && exporting != null) library.saveOriginal(exporting,data.getData());
         if (request == PhotoLibrary.PICK && result == RESULT_OK && data != null) library.add(data);
         if (request != INSTALL_PERMISSION || pending == null) return;
         if (getPackageManager().canRequestPackageInstalls()) {
@@ -130,6 +133,11 @@ public final class MainActivity extends Activity {
         pending = null;
         status.setText(message);
         check.setEnabled(true);
+    }
+
+    @Override protected void onStop() {
+        library.dismissPreviews();
+        super.onStop();
     }
 
     @Override protected void onDestroy() {

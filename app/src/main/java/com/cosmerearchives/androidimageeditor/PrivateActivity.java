@@ -16,8 +16,10 @@ public final class PrivateActivity extends Activity {
     private PhotoLibrary library;
     String pool;
     private Intent picked;
+    java.io.File exporting;
+    private android.net.Uri destination;
     private byte[] legacyKey;
-    private boolean busy;
+    private boolean busy, triedOpen;
     private int generation;
 
     @Override protected void onCreate(Bundle state) {
@@ -49,7 +51,8 @@ public final class PrivateActivity extends Activity {
 
     private void lockedScreen() {
         PrivateStore.Mode mode = PrivateStore.mode(this);
-        boolean setup = mode != PrivateStore.Mode.UNLOCK;
+        boolean open = mode == PrivateStore.Mode.OPEN;
+        boolean setup = !open && mode != PrivateStore.Mode.UNLOCK;
         boolean migrate = mode == PrivateStore.Mode.MIGRATE && legacyKey == null;
         ScrollView scroll = new ScrollView(this);
         scroll.setFitsSystemWindows(true);
@@ -69,14 +72,25 @@ public final class PrivateActivity extends Activity {
         note.setPadding(0,pad,0,pad);
         note.setTextColor(0xffc4cce0);
         note.setText(migrate ? "Unlock your existing gallery once with your device screen lock. Then create a separate gallery password." :
-                setup ? "Choose at least 8 characters. A long passphrase is safer than a numeric PIN. There is no reset or recovery if you forget it." :
+                setup ? "Choose any length. Short PINs are easy to guess. There is no reset or recovery if you forget it." :
                 "Enter your gallery PIN or passphrase.");
         panel.addView(note);
         EditText first = field("Gallery PIN or passphrase");
         EditText second = field("Confirm PIN or passphrase");
         if (!migrate) panel.addView(first);
         if (!migrate && setup) panel.addView(second);
+        CheckBox skip = new CheckBox(this);
+        skip.setText("No PIN · Anyone using this app can open the separate gallery");
+        skip.setTextColor(0xffffffff);
+        if (!migrate && setup) panel.addView(skip);
         Button unlock = new Button(this);
+        skip.setOnCheckedChangeListener((button,checked) -> {
+            first.setVisibility(checked ? View.GONE : View.VISIBLE);
+            second.setVisibility(checked ? View.GONE : View.VISIBLE);
+            first.getText().clear();
+            second.getText().clear();
+            unlock.setText(checked ? "Continue without a PIN" : "Set gallery password");
+        });
         unlock.setText(busy ? "Please wait…" : migrate ? "Verify screen lock" :
                 setup ? "Set gallery password" : "Unlock");
         unlock.setEnabled(!busy);
@@ -91,11 +105,11 @@ public final class PrivateActivity extends Activity {
             }
             char[] password = read(first);
             char[] confirmation = read(second);
-            boolean valid = !setup || (password.length >= 8 && Arrays.equals(password,confirmation));
+            boolean valid = !setup || (Arrays.equals(password,confirmation));
             Arrays.fill(confirmation,'\0');
-            if (!valid || password.length == 0) {
+            if (!valid || (password.length == 0 && !open && !skip.isChecked())) {
                 Arrays.fill(password,'\0');
-                note.setText("Enter at least 8 characters and make sure both entries match.");
+                note.setText("Enter your PIN or passphrase and check the confirmation.");
                 return;
             }
             unlock.setEnabled(false);
@@ -124,6 +138,51 @@ public final class PrivateActivity extends Activity {
         panel.addView(back);
         scroll.addView(panel);
         setContentView(scroll);
+        if (open && !busy && !triedOpen) {
+            triedOpen = true;
+            unlock.performClick();
+        }
+    }
+
+    void changeLock(PrivateStore vault) {
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setBackgroundColor(0xff10131b);
+        EditText first = field("New gallery PIN or passphrase");
+        EditText again = field("Confirm PIN or passphrase");
+        fields.addView(first);
+        fields.addView(again);
+        CheckBox skip = new CheckBox(this);
+        skip.setText("Remove lock · Anyone using this app can open this gallery");
+        skip.setTextColor(0xffffffff);
+        fields.addView(skip);
+        skip.setOnCheckedChangeListener((v,checked) -> {
+            first.setEnabled(!checked);
+            again.setEnabled(!checked);
+        });
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Gallery lock")
+                .setMessage("Short PINs are easy to guess. Forgotten passwords cannot be recovered.")
+                .setView(fields).setNegativeButton("Cancel",null)
+                .setPositiveButton("Save",(d,w) -> {
+                    char[] password = skip.isChecked() ? new char[0] : read(first);
+                    char[] confirmation = read(again);
+                    boolean valid = skip.isChecked() || (password.length>0 && Arrays.equals(password,confirmation));
+                    Arrays.fill(confirmation,(char)0);
+                    if (!valid) {
+                        Arrays.fill(password,(char)0);
+                        Toast.makeText(this,"Check both entries",Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    worker.execute(() -> {
+                        try {
+                            vault.changePassword(password);
+                            runOnUiThread(() -> recreate());
+                        } catch (Exception e) {
+                            runOnUiThread(() -> Toast.makeText(this,"Lock unchanged",Toast.LENGTH_LONG).show());
+                        } finally { Arrays.fill(password,(char)0); }
+                    });
+                }).create();
+        library.show(dialog);
     }
 
     private boolean resumed;
@@ -148,6 +207,9 @@ public final class PrivateActivity extends Activity {
         setContentView(panel);
         if (picked != null) library.add(picked);
         picked = null;
+        if (exporting != null && destination != null) library.saveOriginal(exporting,destination);
+        exporting = null;
+        destination = null;
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -158,12 +220,14 @@ public final class PrivateActivity extends Activity {
                 Toast.makeText(this,"Original gallery key unavailable",Toast.LENGTH_LONG).show();
             }
         }
+        else if (request == PhotoLibrary.SAVE && result == RESULT_OK && data != null) destination = data.getData();
         else if (request == PhotoLibrary.PICK) picked = result == RESULT_OK ? data : null;
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        triedOpen = false;
         lockedScreen();
     }
 

@@ -48,7 +48,7 @@ final class PhotoLibrary implements AutoCloseable {
         if (!closed) Toast.makeText(host, text, Toast.LENGTH_LONG).show();
     }
 
-    private void show(Dialog dialog) {
+    void show(Dialog dialog) {
         if (closed) return;
         if (vault != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialogs.add(dialog);
@@ -184,7 +184,7 @@ final class PhotoLibrary implements AutoCloseable {
         LinearLayout header = new LinearLayout(host);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(title, new LinearLayout.LayoutParams(0,-2,1));
-        Button privacy = button(vault==null ? "Private" : "Lock", v -> {
+        Button privacy = button(vault==null ? "Private" : PrivateStore.mode(host)==PrivateStore.Mode.OPEN ? "Public" : "Lock", v -> {
             if (vault == null && busy) return;
             if (vault == null) host.startActivity(new Intent(host,PrivateActivity.class));
             else host.finish();
@@ -210,12 +210,12 @@ final class PhotoLibrary implements AutoCloseable {
         actions = new LinearLayout(host);
         actions.setPadding(0, dp(12), 0, dp(6));
         panel.addView(actions);
-        add = button("+ Photos", v -> {
+        add = button("+ Media", v -> {
             if (vault == null) pick();
-            else show(new AlertDialog.Builder(host).setTitle("Add encrypted copies?")
-                    .setMessage("The originals stay where they are. Unlock the gallery again after you choose photos.")
+            else show(new AlertDialog.Builder(host).setTitle("Add private copies?")
+                    .setMessage("The originals stay where they are. Photos and videos are copied at original quality.")
                     .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Choose photos",(d,w) -> pick()).create());
+                    .setPositiveButton("Choose media",(d,w) -> pick()).create());
         });
         explore = button("Explore", v -> explore());
         vr = button("Quest VR", v -> {
@@ -229,13 +229,19 @@ final class PhotoLibrary implements AutoCloseable {
         }
         footer = new LinearLayout(host);
         footer.setGravity(Gravity.CENTER_VERTICAL);
+        if (vault != null) {
+            footer.addView(button("Gallery lock",v -> ((PrivateActivity)host).changeLock(vault)));
+            footer.addView(label(PrivateStore.mode(host)==PrivateStore.Mode.OPEN ?
+                    "  No PIN" : "  PIN or password enabled",13));
+        }
         panel.addView(footer);
         refresh();
     }
 
     private void pick() {
         host.startActivityForResult(
-                new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*","video/*"})
                     .addCategory(Intent.CATEGORY_OPENABLE)
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK);
     }
@@ -297,9 +303,9 @@ final class PhotoLibrary implements AutoCloseable {
         explore.setAlpha(entries.length > 0 ? 1f : .45f);
         add.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff5453bc));
         if (entries.length == 0) {
-            TextView hint = label(pool != null ? "Add photos here or use Select in All photos." :
-                    vault == null ? "Choose photos or create a pool from All photos." :
-                    "Private copies are encrypted on this device.\nOriginals remain outside the vault.\nUninstalling or forgetting the gallery password can make copies unrecoverable.", 16);
+            TextView hint = label(pool != null ? "Add media here or use Select in All photos." :
+                    vault == null ? "Choose media or create a pool from All photos." :
+                    "Private copies stay separate on this device.\nOriginals remain outside the vault.\nUninstalling or forgetting the gallery password can make copies unrecoverable.", 16);
             hint.setGravity(Gravity.CENTER);
             body.addView(hint);
             return;
@@ -319,7 +325,9 @@ final class PhotoLibrary implements AutoCloseable {
                 tile.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 File file = entries[i];
                 tile.setTag(file);
-                tile.setContentDescription(vault == null ? BatchStore.importedName(file) : "Private photo " + (i+1));
+                tile.setForeground(isVideo(file) ? host.getDrawable(android.R.drawable.ic_media_play) : null);
+                tile.setForegroundGravity(Gravity.CENTER);
+                tile.setContentDescription(vault == null ? BatchStore.importedName(file) : (isVideo(file) ? "Private video " : "Private photo ") + (i+1));
                 boolean marked = selected.contains(file.getName());
                 int border = marked ? dp(5) : 0;
                 tile.setPadding(border,border,border,border);
@@ -368,7 +376,12 @@ final class PhotoLibrary implements AutoCloseable {
         photo.setBackgroundColor(Color.BLACK);
         Dialog dialog = new Dialog(host, android.R.style.Theme_Material_NoActionBar_Fullscreen);
         FrameLayout frame = new FrameLayout(host);
-        frame.addView(photo);
+        boolean video = isVideo(entry);
+        if (video) {
+            FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(-1,-1);
+            bounds.bottomMargin = dp(56);
+            frame.addView(new ClipPlayer(host,entry,vault),bounds);
+        } else frame.addView(photo);
         frame.setFitsSystemWindows(true);
         Button done = button("Close", v -> dialog.dismiss());
         frame.addView(done, new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END));
@@ -386,11 +399,86 @@ final class PhotoLibrary implements AutoCloseable {
                     });
                 }).create()));
         frame.addView(remove, new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
+        if (original(entry).isFile()) {
+            Button save = button("Save original",v -> {
+                dialog.dismiss();
+                if (vault != null) show(new AlertDialog.Builder(host)
+                        .setMessage("Save an unencrypted copy outside the private gallery?")
+                        .setNegativeButton("Cancel",null)
+                        .setPositiveButton("Save",(d,w) -> chooseDestination(entry)).create());
+                else chooseDestination(entry);
+            });
+            frame.addView(save,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
+        }
         dialog.setContentView(frame);
         show(dialog);
+        if (video) return;
         images.execute(() -> {
             Bitmap image = decode(entry,1);
             host.runOnUiThread(() -> { if (dialog.isShowing()) photo.setImageBitmap(image); });
+        });
+    }
+
+    static final int SAVE = 43;
+
+    void dismissPreviews() {
+        for (Dialog d : new ArrayList<>(dialogs)) d.dismiss();
+    }
+
+    private boolean isVideo(File entry) {
+        return vault == null ? new File(entry,"video.mp4").isFile() : entry.getName().startsWith("clip-");
+    }
+
+    private File original(File entry) {
+        if (vault != null) return vault.original(entry);
+        return new File(entry,isVideo(entry) ? "video.mp4" : "original");
+    }
+
+    private java.io.InputStream openOriginal(File entry) throws java.io.IOException {
+        return vault != null ? vault.export(entry) : new java.io.FileInputStream(original(entry));
+    }
+
+    private void chooseDestination(File entry) {
+        String mime = "application/octet-stream";
+        try {
+            if (isVideo(entry)) {
+                android.media.MediaMetadataRetriever info = new android.media.MediaMetadataRetriever();
+                try {
+                    if (vault == null) info.setDataSource(original(entry).getPath());
+                    else {
+                        try (VideoSource source = vault.video(entry)) {
+                            info.setDataSource(source);
+                            mime = info.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_MIMETYPE);
+                        }
+                    }
+                    if (vault == null) mime = info.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_MIMETYPE);
+                } finally { info.release(); }
+            } else {
+                try (java.io.InputStream in = openOriginal(entry)) {
+                    BitmapFactory.Options options = new BitmapFactory.Options();
+                    options.inJustDecodeBounds = true;
+                    BitmapFactory.decodeStream(in,null,options);
+                    mime = options.outMimeType;
+                }
+            }
+        } catch (Exception ignored) { }
+        if (mime == null) mime = "application/octet-stream";
+        String ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+        if (vault == null) ((MainActivity)host).exporting = entry;
+        else ((PrivateActivity)host).exporting = entry;
+        host.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(mime)
+                .putExtra(Intent.EXTRA_TITLE,"Original" + (ext == null ? "" : "."+ext)), SAVE);
+    }
+
+    void saveOriginal(File entry, Uri destination) {
+        change(() -> {
+            try (java.io.InputStream in = openOriginal(entry);
+                 java.io.OutputStream out = host.getContentResolver().openOutputStream(destination,"wt")) {
+                if (out == null) throw new java.io.IOException();
+                BatchStore.copy(in,out);
+            }
+            host.runOnUiThread(() -> message("Original saved"));
         });
     }
 
@@ -403,12 +491,17 @@ final class PhotoLibrary implements AutoCloseable {
         change(() -> {
             Set<String> ids = new HashSet<>();
             java.util.function.IntConsumer progress = n -> host.runOnUiThread(() -> {
-                if (!closed) detail.setText("Adding photos  " + n + "%");
+                if (!closed) detail.setText("Adding media  " + n + "%");
             });
             try {
-                if (vault == null) BatchStore.importImages(host,picked,new AtomicBoolean(),progress,ids::add);
-                else for (int i=0;i<picked.size() && !closed;i++) {
-                    ids.add(vault.add(host,picked.get(i)));
+                for (int i=0;i<picked.size() && !closed;i++) {
+                    Uri uri = picked.get(i);
+                    String mime = host.getContentResolver().getType(uri);
+                    boolean video = mime != null && mime.startsWith("video/");
+                    if (vault != null) ids.add(vault.add(host,uri,video));
+                    else if (video) BatchStore.importVideo(host,uri,new AtomicBoolean(),ids::add);
+                    else BatchStore.importImages(host,Collections.singletonList(uri),
+                            new AtomicBoolean(),ignored -> {},ids::add);
                     progress.accept((i+1)*100/picked.size());
                 }
             } finally {
@@ -443,7 +536,7 @@ final class PhotoLibrary implements AutoCloseable {
         navigation.setVisibility(View.GONE);
         footer.setVisibility(View.GONE);
         title.setText("Explore");
-        detail.setText("Drag to look around  ·  Pinch to zoom  ·  Tap a photo");
+        detail.setText("Drag to look around  ·  Pinch to zoom  ·  Tap to open");
         body.removeAllViews();
         cylinder = new CylinderView(host, BatchStore.sphereTiles(host, entries), this::preview, this::decode);
         body.addView(cylinder);

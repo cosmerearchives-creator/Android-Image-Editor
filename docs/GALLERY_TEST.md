@@ -25,3 +25,9 @@ Use the ARM64 preview APK on Android 9 or later. Gallery Preview uses a separate
 4. In Private, import photos and authenticate again after returning from the picker. Verify the originals still exist, and private copies never appear in the public grid, VR library, or public exports. Create a private pool with the same name as a public one and verify isolation.
 5. Test home, screen off and app switching from the grid, preview, pool dialogs and cylinder. Check that screenshots and recent task previews hide private content and authentication is required to return. Check that removing the app or forgetting the gallery password is explained before import.
 6. Open a public pool on Quest through Library and Pools. Switch to a second pool, then All photos. Check video and photo positions and that no previous atlas appears.
+
+## Original files, videos and optional PIN
+
+1. Choose an image larger than 2048 pixels with EXIF data, and an MP4. Add both to a public pool and a private pool. Open from the grid and touch cylinder. Play, pause, seek and close the video.
+2. Use Save original for both files in each gallery. Compare SHA-256 hashes with the sources. Verify private exports prompt before writing an unencrypted copy. Check legacy thumbnails do not offer Save original.
+3. Start with a one-character PIN. Change it to four digits, verify the old PIN fails, then remove the lock explicitly. Reopen without authentication and verify the public grid is unchanged. Restore a passphrase and verify it protects the same private files.

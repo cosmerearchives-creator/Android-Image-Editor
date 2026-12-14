@@ -11,6 +11,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
@@ -225,34 +226,54 @@ public final class BatchStore {
             temporary.delete();throw new IOException("Unable to commit image");
         }
     }
-    static Bitmap decodeSelected(Context ctx,Uri source)throws IOException{
-        BitmapFactory.Options opts=new BitmapFactory.Options();
+    interface Source { InputStream open() throws IOException; }
+
+    // Limit only the in-memory preview, never the stored original.
+    static Bitmap preview(Source source) throws IOException {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inJustDecodeBounds=true;
-        try(InputStream in=ctx.getContentResolver().openInputStream(source)){
-            if(in==null)throw new IOException("Unavailable imported image");
-            BitmapFactory.decodeStream(in,null,opts);
+        try (InputStream in=source.open()) { BitmapFactory.decodeStream(in,null,opts); }
+        if (opts.outWidth<=0 || opts.outHeight<=0) throw new IOException("Invalid image");
+        opts.inJustDecodeBounds=false;
+        opts.inSampleSize=1;
+        while (Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>SOURCE_MAX)
+            opts.inSampleSize*=2;
+        try (InputStream in=source.open()) {
+            Bitmap result=BitmapFactory.decodeStream(in,null,opts);
+            if (result==null) throw new IOException("Unsupported image");
+            return result;
         }
-        if(opts.outWidth<=0||opts.outHeight<=0)throw new IOException("Invalid image");
-        int sample=1;
-        while(opts.outWidth/sample>SOURCE_MAX*2 ||
-              opts.outHeight/sample>SOURCE_MAX*2)sample*=2;
-        BitmapFactory.Options scaledOpts=new BitmapFactory.Options();
-        scaledOpts.inSampleSize=sample;
-        Bitmap loaded;
-        try(InputStream in=ctx.getContentResolver().openInputStream(source)){
-            if(in==null)throw new IOException("Unavailable imported image");
-            loaded=BitmapFactory.decodeStream(in,null,scaledOpts);
-        }
-        if(loaded==null)throw new IOException("Unsupported image");
-        if(loaded.getWidth()<=SOURCE_MAX&&loaded.getHeight()<=SOURCE_MAX)return loaded;
-        float factor=Math.min((float)SOURCE_MAX/loaded.getWidth(),
-                              (float)SOURCE_MAX/loaded.getHeight());
-        Bitmap smaller=Bitmap.createScaledBitmap(loaded,
-            Math.max(1,Math.round(loaded.getWidth()*factor)),
-            Math.max(1,Math.round(loaded.getHeight()*factor)),true);
-        loaded.recycle();return smaller;
     }
-    /** Duplicates are identified by the content of the locally decoded source. */
+
+    static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] bytes=new byte[65536];
+        int n;
+        while ((n=in.read(bytes))!=-1) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            out.write(bytes,0,n);
+        }
+    }
+
+    private static File commitPhoto(Context ctx, File raw, java.util.function.Consumer<String> imported)
+            throws Exception {
+        File dir=new File(root(ctx),"image_"+hash(raw).substring(0,24));
+        File original=new File(dir,"original");
+        if (original.isFile() && new File(dir,PHOTO).isFile()) {
+            imported.accept(dir.getName());
+            return null;
+        }
+        Bitmap preview=preview(() -> new FileInputStream(raw));
+        try {
+            if (!dir.isDirectory() && !dir.mkdir()) throw new IOException();
+            if (!raw.renameTo(original)) throw new IOException();
+            savePng(preview,new File(dir,PHOTO));
+        } finally { preview.recycle(); }
+        imported.accept(dir.getName());
+        wall(ctx).delete();wallDepth(ctx).delete();
+        sphere(ctx).delete();sphereDepth(ctx).delete();
+        return dir;
+    }
+
     public static int importImages(Context ctx,List<Uri> sources,
                                                  AtomicBoolean flag,IntConsumer progress)
         throws Exception{
@@ -263,29 +284,22 @@ public final class BatchStore {
         int added=0;
         for(int i=0;i<sources.size();++i){
             cancelled(flag);
-            Bitmap bitmap=decodeSelected(ctx,sources.get(i));
-            File temp=cache(ctx,"incoming_"+i+".png");
-            try{savePng(bitmap,temp);}finally{bitmap.recycle();}
-            String id;
-            try{id=hash(temp);}catch(Exception error){temp.delete();throw error;}
-            File dir=new File(root(ctx),"image_"+id.substring(0,24));
-            if(!dir.exists()){
-                if(!dir.mkdirs()){temp.delete();throw new IOException("Cannot create image entry");}
-                if(!temp.renameTo(new File(dir,PHOTO))){
-                    temp.delete();throw new IOException("Cannot store imported image");
+            Uri uri=sources.get(i);
+            File temp=File.createTempFile("original", ".tmp",root(ctx));
+            try {
+                try (InputStream in=ctx.getContentResolver().openInputStream(uri);
+                     FileOutputStream out=new FileOutputStream(temp)) {
+                    if (in==null) throw new IOException();
+                    copy(in,out);
+                    out.getFD().sync();
                 }
-                writeImportedName(ctx,sources.get(i),dir);
-                saveSourceUri(sources.get(i),dir);
-                added++;
-            }else {
-                temp.delete();
-                // Older cached imports have no source URI: learn it when the
-                // user selects the duplicate again without duplicating media.
-                saveSourceUri(sources.get(i),dir);
-                if(!new File(dir,DISPLAY_NAME).isFile())
-                    writeImportedName(ctx,sources.get(i),dir);
-            }
-            imported.accept(dir.getName());
+                File dir=commitPhoto(ctx,temp,imported);
+                if (dir!=null) {
+                    writeImportedName(ctx,uri,dir);
+                    saveSourceUri(uri,dir);
+                    added++;
+                }
+            } finally { temp.delete(); }
             progress.accept((i+1)*100/sources.size());
         }
         // Invalidate gallery atlases only if a genuinely new image arrived.
@@ -330,7 +344,7 @@ public final class BatchStore {
                         // Stream MP4 directly to a bounded private file, never buffer
                         // a 256 MB movie in the Quest Java heap.
                         added+=importVideoStream(ctx,zip,cancel,
-                            cache(ctx,"zip_incoming_video.mp4"),totalVideoBytes);
+                            cache(ctx,"zip_incoming_video.mp4"),totalVideoBytes,id->{});
                         zip.closeEntry();
                         progress.accept(Math.min(99,scanned*100/maxEntries));
                         continue;
@@ -353,43 +367,20 @@ public final class BatchStore {
                     if(opts.outWidth<=0||opts.outHeight<=0||
                        (long)opts.outWidth*opts.outHeight>100000000L)
                         throw new IOException("Invalid or oversized ZIP image: "+filename);
-                    int sample=1;
-                    while(opts.outWidth/sample>SOURCE_MAX*2||
-                          opts.outHeight/sample>SOURCE_MAX*2)sample*=2;
-                    android.graphics.BitmapFactory.Options decodeOpts=new android.graphics.BitmapFactory.Options();
-                    decodeOpts.inSampleSize=sample;
-                    Bitmap bitmap=BitmapFactory.decodeByteArray(imageBytes,0,imageBytes.length,decodeOpts);
-                    if(bitmap==null)throw new IOException("Cannot decode ZIP image: "+filename);
-                    Bitmap ready=bitmap;
-                    try{
-                        if(bitmap.getWidth()>SOURCE_MAX||bitmap.getHeight()>SOURCE_MAX){
-                            float ratio=Math.min((float)SOURCE_MAX/bitmap.getWidth(),
-                                (float)SOURCE_MAX/bitmap.getHeight());
-                            ready=Bitmap.createScaledBitmap(bitmap,
-                                Math.max(1,Math.round(bitmap.getWidth()*ratio)),
-                                Math.max(1,Math.round(bitmap.getHeight()*ratio)),true);
+                    File rawImage=File.createTempFile("zip-photo",".tmp",root(ctx));
+                    try {
+                        try (FileOutputStream out=new FileOutputStream(rawImage)) {
+                            out.write(imageBytes);
+                            out.getFD().sync();
                         }
-                        File temp=cache(ctx,"zip_incoming.png");
-                        savePng(ready,temp);
-                        String id=hash(temp);
-                        File folder=new File(root(ctx),"image_"+id.substring(0,24));
-                        if(!folder.exists()){
-                            if(!folder.mkdirs()){temp.delete();throw new IOException("Cannot create image entry");}
-                            if(!temp.renameTo(new File(folder,PHOTO))){
-                                temp.delete();throw new IOException("Cannot store ZIP image");
-                            }
-                            String safeName=filename.replace('\\','/');
-                            safeName=safeName.substring(safeName.lastIndexOf('/')+1);
-                            if(safeName.length()>110)safeName=safeName.substring(0,110);
-                            try(FileOutputStream output=new FileOutputStream(new File(folder,DISPLAY_NAME))){
-                                output.write(safeName.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                            }
+                        File folder=commitPhoto(ctx,rawImage,id->{});
+                        if (folder!=null) {
+                            String name=new File(filename).getName();
+                            java.nio.file.Files.write(new File(folder,DISPLAY_NAME).toPath(),
+                                    name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                             added++;
-                        }else temp.delete();
-                    }finally{
-                        if(ready!=bitmap)ready.recycle();
-                        bitmap.recycle();
-                    }
+                        }
+                    } finally { rawImage.delete(); }
                     zip.closeEntry();
                     progress.accept(Math.min(99,scanned*100/maxEntries));
                 }
@@ -407,15 +398,19 @@ public final class BatchStore {
     private static final long VIDEO_MAX_BYTES=256L*1024*1024;
     /** Hardware playable MP4 is copied into app-private library storage. */
     public static int importVideo(Context ctx,Uri uri,AtomicBoolean cancel)throws Exception{
+        return importVideo(ctx,uri,cancel,id->{});
+    }
+    static int importVideo(Context ctx,Uri uri,AtomicBoolean cancel,
+                           java.util.function.Consumer<String> imported)throws Exception{
         File temp=cache(ctx,"incoming_video.mp4");
         try(InputStream input=ctx.getContentResolver().openInputStream(uri)){
             if(input==null)throw new IOException("Cannot read video");
-            return importVideoStream(ctx,input,cancel,temp,null);
+            return importVideoStream(ctx,input,cancel,temp,null,imported);
         }
     }
     private static int importVideoStream(Context ctx,InputStream input,
                                          AtomicBoolean cancel,File temp,
-                                         long[] archiveVideoBytes)throws Exception{
+                                         long[] archiveVideoBytes,java.util.function.Consumer<String> imported)throws Exception{
         long total=0;
         try{
             try(FileOutputStream out=new FileOutputStream(temp)){
@@ -444,7 +439,7 @@ public final class BatchStore {
             if(frame==null)throw new IOException("Unable to decode video thumbnail");
             String id=hash(temp);
             File directory=new File(root(ctx),"image_"+id.substring(0,24));
-            if(directory.exists()){frame.recycle();return 0;}
+            if(directory.exists()){frame.recycle();imported.accept(directory.getName());return 0;}
             if(!directory.mkdirs()){frame.recycle();throw new IOException("Cannot store video");}
             try{
                 Bitmap scaled=frame;
@@ -472,6 +467,7 @@ public final class BatchStore {
             }
             wall(ctx).delete();wallDepth(ctx).delete();
             sphere(ctx).delete();sphereDepth(ctx).delete();
+            imported.accept(directory.getName());
             return 1;
         }finally{temp.delete();}
     }
