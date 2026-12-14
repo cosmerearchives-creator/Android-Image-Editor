@@ -22,9 +22,10 @@ unzip -q "$work/gradle.zip" -d "$work"
 javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/StableVersion.java tests/StableVersionTest.java
 javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/{CylinderLayout,PanelQuality}.java tests/CylinderLayoutTest.java
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.CylinderLayoutTest
-javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/{Pools,VaultCipher,GalleryKey,MediaRecord}.java tests/{GalleryStorageTest,MediaRecordTest}.java
+javac -d "$work/tests" app/src/main/java/com/cosmerearchives/androidimageeditor/{Pools,VaultCipher,GalleryKey,MediaRecord,EdgeMatte}.java tests/{GalleryStorageTest,MediaRecordTest,CutoutTest}.java
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.GalleryStorageTest
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.MediaRecordTest
+java -cp "$work/tests" com.cosmerearchives.androidimageeditor.CutoutTest
 java -cp "$work/tests" com.cosmerearchives.androidimageeditor.StableVersionTest
 if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ||
       ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then

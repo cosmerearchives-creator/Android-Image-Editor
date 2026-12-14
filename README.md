@@ -6,6 +6,14 @@ Quest opens the VR gallery menu. Choose **Enter Gallery** to view the same local
 
 GitHub's public latest stable release endpoint is checked at launch and through **Check for Updates**. The app downloads the versioned APK, checks its byte count and SHA-256 digest, then checks its package name, version and signing certificate before passing it to Android's installer. Android asks the user to approve installation. The app uses the same package ID and signing certificate to update in place.
 
+## Remove a background
+
+Open a photo and tap **Remove background**. The gallery saves a transparent PNG alongside the untouched original in the same gallery and pools. Use **Show original** and **Show cutout** to compare, **Delete PNG** to remove the result or **Save PNG** to export. Private cutouts are encrypted until explicitly exported. Identical PNGs reuse the existing gallery entry.
+
+For a batch, use **Select → Cut out**. Videos are skipped. Cancel stops further processing and keeps finished copies. Large photos may produce smaller PNGs to fit device memory. A legacy photo with only a preview uses that preview. Complex backgrounds, overlapping subjects and fine edges can need review.
+
+Processing runs offline using ONNX Runtime. Detected faces use MODNet for portrait matting, with U²-NetP for general subjects. See [model sources and hashes](app/src/main/assets/cutout/NOTICE.txt).
+
 ## Create a cylinder
 
 From either library, choose **Cylinders → + Create cylinder**. Enter a name, choose All media or check one or more pools, and adjust spacing, column density, copies, radius and fly-through settings. Preview lets you try the layout before saving. Open **Cylinders** to revisit, edit or delete it.

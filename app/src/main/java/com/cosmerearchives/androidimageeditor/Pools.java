@@ -50,6 +50,10 @@ final class Pools {
     }
 
     void remove(String name, Collection<String> ids) { groups.get(name).removeAll(ids); }
+    void inherit(String source,String copy) {
+        for (Set<String> members : groups.values()) if (members.contains(source)) members.add(copy);
+    }
+
     void forget(String id) { for (Set<String> group : groups.values()) group.remove(id); }
     void delete(String name) {
         groups.remove(name);

@@ -24,6 +24,14 @@ public final class MediaRecordTest {
                     }
                     if (!Arrays.equals(original,record.stream().readAllBytes())) throw new AssertionError();
                 }
+                MediaRecord.encode(file,out -> {
+                    out.write(original[0]);
+                    out.write(original,1,length-1);
+                },key);
+                try (MediaRecord record=new MediaRecord(file,key)) {
+                    if (!Arrays.equals(original,record.stream().readAllBytes()))
+                        throw new AssertionError("Encoded stream changed");
+                }
                 try (RandomAccessFile out = new RandomAccessFile(file,"rw")) {
                     out.seek(length);
                     int b=out.read();

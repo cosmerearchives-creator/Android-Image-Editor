@@ -17,30 +17,62 @@ final class MediaRecord implements Closeable {
     private byte[] clear = new byte[0];
 
     static byte[] write(File target, InputStream in, SecretKey key) throws Exception {
+        return encode(target, out -> {
+            byte[] chunk = new byte[BLOCK];
+            try {
+                int n;
+                while ((n=in.read(chunk))!=-1) out.write(chunk,0,n);
+            } finally { Arrays.fill(chunk,(byte)0); }
+        },key);
+    }
+
+    interface Encoder { void write(OutputStream out) throws IOException; }
+
+    // Stream PNG encoder output directly into authenticated blocks.
+    static byte[] encode(File target, Encoder encoder, SecretKey key) throws Exception {
         byte[] id = new byte[16];
         new SecureRandom().nextBytes(id);
         String prefix = Base64.getEncoder().encodeToString(id) + "/";
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         byte[] buffer = new byte[BLOCK];
-        long total = 0;
+
         try (RandomAccessFile out = new RandomAccessFile(target, "rw")) {
             out.setLength(0);
             out.seek(HEADER);
-            while (true) {
-                int used = 0;
-                while (used < BLOCK) {
-                    if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-                    int n = in.read(buffer, used, BLOCK-used);
-                    if (n < 0) break;
-                    used += n;
+            class Blocks extends OutputStream {
+                int used;
+                long length;
+                @Override public void write(int value) throws IOException {
+                    buffer[used++]=(byte)value;
+                    if (used==BLOCK) commit();
                 }
-                if (used == 0) break;
-                digest.update(buffer,0,used);
-                out.write(VaultCipher.seal(key,prefix+(total/BLOCK),
-                        used==BLOCK ? buffer : Arrays.copyOf(buffer,used)));
-                total += used;
-                if (used < BLOCK) break;
+                @Override public void write(byte[] bytes,int offset,int size) throws IOException {
+                    while (size>0) {
+                        int n=Math.min(BLOCK-used,size);
+                        System.arraycopy(bytes,offset,buffer,used,n);
+                        used+=n;
+                        offset+=n;
+                        size-=n;
+                        if (used==BLOCK) commit();
+                    }
+                }
+                void commit() throws IOException {
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                    if (used==0) return;
+                    digest.update(buffer,0,used);
+                    byte[] plain=used==BLOCK ? buffer : Arrays.copyOf(buffer,used);
+                    try {
+                        out.write(VaultCipher.seal(key,prefix+(length/BLOCK),plain));
+                    } catch (GeneralSecurityException e) { throw new IOException(e); }
+                    finally { if (plain!=buffer) Arrays.fill(plain,(byte)0); }
+                    length+=used;
+                    used=0;
+                }
             }
+            Blocks blocks=new Blocks();
+            encoder.write(blocks);
+            blocks.commit();
+            long total=blocks.length;
             if (total == 0) throw new EOFException();
             out.seek(0);
             out.write(id);

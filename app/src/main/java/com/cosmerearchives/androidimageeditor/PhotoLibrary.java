@@ -174,7 +174,13 @@ final class PhotoLibrary implements AutoCloseable {
         });
         remove.setTextColor(0xffffb4ab);
         remove.setEnabled(!selected.isEmpty());
-        controls(all,assign,remove);
+        List<File> photos=new ArrayList<>();
+        for (File entry : entries)
+            if (selected.contains(entry.getName()) && !isVideo(entry)) photos.add(entry);
+        Button cut=button("Cut out",v -> cutouts(photos));
+        cut.setEnabled(!photos.isEmpty());
+        cut.setContentDescription("Remove background from "+photos.size()+" photos");
+        controls(all,assign,cut,remove);
         grid.invalidateViews();
     }
 
@@ -452,7 +458,96 @@ final class PhotoLibrary implements AutoCloseable {
         return BitmapFactory.decodeFile(path,opts);
     }
 
-    private void preview(File entry) {
+    private void cutouts(List<File> targets) {
+        if (busy || targets.isEmpty()) return;
+        busy=true;
+        AtomicBoolean cancel=new AtomicBoolean();
+        AlertDialog progress=new AlertDialog.Builder(host)
+                .setTitle("Removing background")
+                .setMessage("Saving transparent copies on this device…")
+                .setCancelable(false).setNegativeButton("Cancel",null).create();
+        show(progress);
+        progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+            cancel.set(true);
+            v.setEnabled(false);
+            progress.setMessage("Stopping… Completed copies will stay in the gallery.");
+        });
+        io.execute(() -> {
+            Map<File,File> results=new LinkedHashMap<>();
+            int reduced=0;
+            String error=null;
+            try (BackgroundRemoval tool=new BackgroundRemoval(host,cancel)) {
+                for (int i=0;i<targets.size();i++) {
+                    if (closed || cancel.get()) break;
+                    File source=targets.get(i);
+                    int index=i+1;
+                    host.runOnUiThread(() -> {
+                        if (!cancel.get() && progress.isShowing())
+                            progress.setMessage("Photo "+index+" of "+targets.size()+" · Original stays unchanged");
+                    });
+                    try {
+                        File copy=tool.create(() -> original(source).isFile() ? openOriginal(source)
+                                : vault!=null ? vault.previewStream(source)
+                                : new java.io.FileInputStream(new File(source,"source.png")),vault);
+                        if (!source.equals(copy)) {
+                            results.put(source,copy);
+                            if (tool.reduced) reduced++;
+                        }
+                    } catch (Exception e) {
+                        error="Couldn’t isolate or save the subject. Try a clearer photo or check free space.";
+                    }
+                }
+            } catch (OutOfMemoryError e) {
+                error="Insufficient memory. Try a smaller photo.";
+            } catch (Exception | LinkageError e) {
+                error="Background removal is unavailable on this device.";
+            }
+            String status=cancel.get() ? "Stopped" : error;
+            int smaller=reduced;
+            host.runOnUiThread(() -> {
+                if (closed) return;
+                busy=false;
+                boolean visible=progress.isShowing();
+                progress.dismiss();
+                if (!results.isEmpty() && !poolError) {
+                    results.forEach((source,copy) -> pools.inherit(source.getName(),copy.getName()));
+                    try { persist(); }
+                    catch (Exception e) {
+                        loadPools();
+                        pool=null;
+                        message("Copies saved to All photos. Couldn’t update pools.");
+                    }
+                }
+                refresh();
+                if (!visible) return;
+                String report=results.size()+" of "+targets.size()+" cutouts saved";
+                if (smaller>0) report+=" · "+smaller+" reduced for memory";
+                if (targets.size()==1 && !results.isEmpty()) {
+                    preview(results.values().iterator().next(),targets.get(0));
+                    message(smaller>0 ? report : "Transparent PNG saved · Original kept");
+                } else message(status==null ? report : status+" · "+report);
+            });
+        });
+    }
+
+    private void checkerboard(ImageView photo) {
+        int n=dp(12);
+        Bitmap tile=Bitmap.createBitmap(n*2,n*2,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(tile);
+        canvas.drawColor(0xff242936);
+        Paint paint=new Paint();
+        paint.setColor(0xff393f4d);
+        canvas.drawRect(0,0,n,n,paint);
+        canvas.drawRect(n,n,2*n,2*n,paint);
+        android.graphics.drawable.BitmapDrawable bg=
+                new android.graphics.drawable.BitmapDrawable(host.getResources(),tile);
+        bg.setTileModeXY(Shader.TileMode.REPEAT,Shader.TileMode.REPEAT);
+        photo.setBackground(bg);
+    }
+
+    private void preview(File entry) { preview(entry,null); }
+
+    private void preview(File entry,File before) {
         if (busy) return;
         ImageView photo = new ImageView(host);
         photo.setBackgroundColor(Color.BLACK);
@@ -463,16 +558,49 @@ final class PhotoLibrary implements AutoCloseable {
             FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(-1,-1);
             bounds.bottomMargin = dp(56);
             frame.addView(new ClipPlayer(host,entry,vault),bounds);
-        } else frame.addView(photo);
+        } else {
+            FrameLayout.LayoutParams bounds=new FrameLayout.LayoutParams(-1,-1);
+            bounds.topMargin=dp(56);
+            bounds.bottomMargin=dp(64);
+            frame.addView(photo,bounds);
+            if (before!=null) checkerboard(photo);
+        }
         frame.setFitsSystemWindows(true);
         Button done = button("Close", v -> dialog.dismiss());
         frame.addView(done, new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END));
         photo.setOnClickListener(v -> dialog.dismiss());
         Button remove = button(pool == null ? "Remove from gallery" : "Remove…",
                 v -> confirmRemoval(Collections.singletonList(entry),dialog));
-        frame.addView(remove, new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
+        LinearLayout tools=new LinearLayout(host);
+        tools.setGravity(Gravity.CENTER);
+        tools.setPadding(dp(8),0,dp(8),dp(8));
+        if (!video) {
+            remove.setText(before==null ? "Remove…" : "Delete PNG…");
+            remove.setTextColor(0xffffb4ab);
+            if (before!=null) remove.setOnClickListener(v ->
+                    confirmGalleryRemoval(Collections.singletonList(entry),dialog,"1 cutout"));
+            Button action=button(before==null ? "Remove background" : "Show original",v -> {
+                if (before==null) {
+                    dialog.dismiss();
+                    cutouts(Collections.singletonList(entry));
+                } else {
+                    boolean original=photo.getTag()==entry;
+                    File target=original ? before : entry;
+                    ((Button)v).setText(original ? "Show cutout" : "Show original");
+                    if (original) photo.setBackgroundColor(Color.BLACK);
+                    else checkerboard(photo);
+                    display(dialog,photo,target);
+                }
+            });
+            action.setTextColor(0xff93ebd7);
+            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-2,1);
+            size.rightMargin=dp(8);
+            tools.addView(action,size);
+        }
+        tools.addView(remove);
+        frame.addView(tools,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         if (original(entry).isFile()) {
-            Button save = button("Save original",v -> {
+            Button save = button(before==null ? "Save original" : "Save PNG",v -> {
                 dialog.dismiss();
                 if (vault != null) show(new AlertDialog.Builder(host)
                         .setMessage("Save an unencrypted copy outside the private gallery?")
@@ -484,10 +612,16 @@ final class PhotoLibrary implements AutoCloseable {
         }
         dialog.setContentView(frame);
         show(dialog);
-        if (video) return;
+        if (!video) display(dialog,photo,entry);
+    }
+
+    private void display(Dialog dialog,ImageView photo,File entry) {
+        photo.setTag(entry);
         images.execute(() -> {
             Bitmap image = decode(entry,2048);
-            host.runOnUiThread(() -> { if (dialog.isShowing()) photo.setImageBitmap(image); });
+            host.runOnUiThread(() -> {
+                if (dialog.isShowing() && photo.getTag()==entry) photo.setImageBitmap(image);
+            });
         });
     }
 

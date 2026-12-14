@@ -128,13 +128,36 @@ final class PrivateStore implements AutoCloseable {
     }
 
     String add(Context context, Uri uri, boolean video) throws Exception {
-        File temp = File.createTempFile("media",".tmp",folder);
-        try {
-            byte[] hash;
-            try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+        return add(video,temp -> {
+            try (InputStream in=context.getContentResolver().openInputStream(uri)) {
                 if (in==null) throw new IOException();
-                hash = MediaRecord.write(temp,in,key());
+                return MediaRecord.write(temp,in,key());
             }
+        });
+    }
+
+    File saveCutout(Bitmap bitmap) throws Exception {
+        String name=add(false,temp -> MediaRecord.encode(temp,out -> {
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG,100,out)) throw new IOException();
+        },key()));
+        return new File(folder,name);
+    }
+
+    InputStream previewStream(File entry) throws IOException {
+        try {
+            byte[] bytes=VaultCipher.open(key(),entry.getName(),Files.readAllBytes(entry.toPath()));
+            return new ByteArrayInputStream(bytes) {
+                @Override public void close() { Arrays.fill(buf,(byte)0); }
+            };
+        } catch (GeneralSecurityException e) { throw new IOException(e); }
+    }
+
+    private interface Writer { byte[] write(File temp) throws Exception; }
+
+    private String add(boolean video,Writer writer) throws Exception {
+        File temp=File.createTempFile("media",".tmp",folder);
+        try {
+            byte[] hash=writer.write(temp);
             Mac digest = Mac.getInstance("HmacSHA256");
             digest.init(new SecretKeySpec(key().getEncoded(),"HmacSHA256"));
             String name = (video ? "clip-" : "still-") + android.util.Base64.encodeToString(

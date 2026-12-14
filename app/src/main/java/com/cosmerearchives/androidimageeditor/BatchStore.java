@@ -262,6 +262,16 @@ public final class BatchStore {
         }
     }
 
+    static File saveCutout(Context context, Bitmap bitmap) throws Exception {
+        File raw=File.createTempFile("cutout",".tmp",root(context));
+        try {
+            savePng(bitmap,raw);
+            File[] result=new File[1];
+            commitPhoto(context,raw,id -> result[0]=new File(root(context),id));
+            return result[0];
+        } finally { raw.delete(); }
+    }
+
     private static File commitPhoto(Context ctx, File raw, java.util.function.Consumer<String> imported)
             throws Exception {
         File dir=new File(root(ctx),"image_"+hash(raw).substring(0,24));
