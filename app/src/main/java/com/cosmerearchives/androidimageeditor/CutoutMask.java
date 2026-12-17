@@ -4,13 +4,14 @@ import java.util.*;
 
 /** Edits stay in preview coordinates. Reevaluate them against each original-resolution scanline. */
 final class CutoutMask {
-    enum Tool { RESTORE, ERASE, RECHECK }
+    enum Tool { RESTORE, ERASE, RECHECK, SMART }
 
     static final class Stroke {
         final Tool tool;
         final float[] xy;
         final float radius;
         final EdgeMatte detail;
+        final SmartSelection selection;
         final int left,top,width,height;
 
         Stroke(Tool tool,float[] points,float radius) {
@@ -18,6 +19,16 @@ final class CutoutMask {
         }
 
         Stroke(Tool tool,float[] points,float radius,EdgeMatte detail,int left,int top,int w,int h) {
+            this(tool,points,radius,detail,left,top,w,h,null);
+        }
+
+        Stroke(Tool tool,SmartSelection selection) {
+            this(tool,null,0,null,0,0,0,0,selection);
+        }
+
+        private Stroke(Tool tool,float[] points,float radius,EdgeMatte detail,int left,int top,
+                       int w,int h,SmartSelection selection) {
+            this.selection=selection;
             this.tool=tool;
             this.xy=points;
             this.radius=radius;
@@ -29,6 +40,10 @@ final class CutoutMask {
         }
 
         void paint(float[] alpha,int[] row,float step,float y) {
+            if (selection!=null) {
+                selection.paint(alpha,step,y,tool==Tool.RESTORE);
+                return;
+            }
             for (int i=0;i<xy.length;i+=2) {
                 int j=Math.max(0,i-2);
                 float x0=xy[j],y0=xy[j+1],x1=xy[i],y1=xy[i+1];

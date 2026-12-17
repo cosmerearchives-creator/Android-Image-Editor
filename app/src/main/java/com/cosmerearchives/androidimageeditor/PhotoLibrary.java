@@ -820,7 +820,12 @@ final class PhotoLibrary implements AutoCloseable {
         private final Button undo=button("Undo",v -> undo());
         private final Button save=button("Save copy",v -> save());
         private final Button cancel=button("Cancel",v -> dialog.dismiss());
-        private final Button[] modes=new Button[3];
+        private final Button[] modes=new Button[4];
+        private final TextView amount=label("Size",15);
+        private final SeekBar slider=new SeekBar(host);
+        private SmartSelection selection;
+        private Bitmap output;
+        private int tolerance=40,seedX,seedY;
         private final AtomicBoolean stopped=new AtomicBoolean();
         private Bitmap input;
         private final int initial;
@@ -853,38 +858,114 @@ final class PhotoLibrary implements AutoCloseable {
             panel.addView(ghost);
             LinearLayout size=new LinearLayout(host);
             size.setGravity(Gravity.CENTER_VERTICAL);
-            size.addView(label("Size",15));
-            SeekBar slider=new SeekBar(host);
-            slider.setContentDescription("Brush radius");
-            slider.setMin(3);
-            slider.setMax(120);
-            slider.setProgress(view.size);
+            size.addView(amount);
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                public void onProgressChanged(SeekBar s,int value,boolean user) { view.size=value; }
+                public void onProgressChanged(SeekBar s,int value,boolean user) {
+                    if (!user) return;
+                    if (view.tool==CutoutMask.Tool.SMART) tolerance=value;
+                    else view.size=value;
+                }
                 public void onStartTrackingTouch(SeekBar s) {}
-                public void onStopTrackingTouch(SeekBar s) {}
+                public void onStopTrackingTouch(SeekBar s) {
+                    if (selection!=null) smartTap(seedX,seedY);
+                }
             });
             size.addView(slider,new LinearLayout.LayoutParams(0,dp(48),1));
             panel.addView(size);
-            modes[0]=button("Restore",v -> selectTool(CutoutMask.Tool.RESTORE));
-            modes[1]=button("Erase",v -> selectTool(CutoutMask.Tool.ERASE));
-            modes[2]=button("Recheck",v -> selectTool(CutoutMask.Tool.RECHECK));
-            row(panel,modes[2],modes[0],modes[1]);
+            modes[0]=button("Restore",v -> chooseMode(CutoutMask.Tool.RESTORE));
+            modes[1]=button("Erase",v -> chooseMode(CutoutMask.Tool.ERASE));
+            modes[2]=button("Recheck",v -> chooseMode(CutoutMask.Tool.RECHECK));
+            modes[3]=button("Smart select",v -> chooseMode(CutoutMask.Tool.SMART));
+            row(panel,modes[3],modes[2],modes[0],modes[1]);
             dialog.setContentView(panel);
             show(dialog);
             dialog.setOnDismissListener(d -> { stopped.set(true); dialogs.remove(dialog); });
-            selectTool(CutoutMask.Tool.RECHECK);
+            selectTool(CutoutMask.Tool.SMART);
             render(null,null,0);
+        }
+
+        private void smartTap(int x,int y) {
+            if (working || output==null) return;
+            seedX=x;
+            seedY=y;
+            int range=tolerance;
+            working(true,"Finding connected area…");
+            io.execute(() -> {
+                if (stopped.get()) return;
+                SmartSelection region=null;
+                Bitmap overlay=null;
+                String message=null;
+                try {
+                    int w=input.getWidth(),h=input.getHeight();
+                    int[] pixels=new int[w*h];
+                    byte[] coverage=new byte[w*h];
+                    int[] line=new int[w];
+                    input.getPixels(pixels,0,w,0,0,w,h);
+                    for (int j=0;j<h;j++) {
+                        if (stopped.get()) return;
+                        output.getPixels(line,0,w,0,j,w,1);
+                        for (int i=0;i<w;i++) {
+                            int original=pixels[j*w+i]>>>24;
+                            if (original!=0) coverage[j*w+i]=(byte)Math.min(255,255*(line[i]>>>24)/original);
+                        }
+                    }
+                    region=SmartSelection.find(pixels,coverage,w,h,x,y,range);
+                    if (region==null) message="Tap a visible part of the original photo.";
+                    else {
+                        Arrays.fill(pixels,0);
+                        region.highlight(pixels);
+                        overlay=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
+                    }
+                } catch (RuntimeException | OutOfMemoryError e) {
+                    message="Couldn’t select this area. Try a brush.";
+                    region=null;
+                }
+                SmartSelection found=region;
+                Bitmap tint=overlay;
+                String error=message;
+                host.runOnUiThread(() -> {
+                    if (closed || !dialog.isShowing()) return;
+                    selection=found;
+                    view.highlight(tint);
+                    working(false,error);
+                });
+            });
+        }
+
+        private void clearSelection() {
+            selection=null;
+            view.highlight(null);
+        }
+
+        private void chooseMode(CutoutMask.Tool tool) {
+            if (working) return;
+            if (selection!=null && (tool==CutoutMask.Tool.RESTORE || tool==CutoutMask.Tool.ERASE)) {
+                render(tool,null,0);
+                return;
+            }
+            clearSelection();
+            view.tool=tool;
+            working(false,null);
         }
 
         private void selectTool(CutoutMask.Tool tool) {
             view.tool=tool;
+            boolean smart=tool==CutoutMask.Tool.SMART;
+            modes[3].setText(selection==null ? "Smart select" : "Clear");
+            amount.setText(smart ? "Range" : "Size");
+            slider.setContentDescription(smart ? "Selection tolerance" : "Brush radius");
+            slider.setMin(smart ? 0 : 3);
+            slider.setMax(smart ? 100 : 120);
+            slider.setProgress(smart ? tolerance : view.size);
             for (int i=0;i<modes.length;i++) {
                 modes[i].setSelected(i==tool.ordinal());
                 modes[i].setBackgroundTintList(android.content.res.ColorStateList.valueOf(
                         i==tool.ordinal() ? 0xff5453bc : 0xff303849));
             }
-            if (!working) hint.setText((tool==CutoutMask.Tool.RECHECK ?
+            if (smart) {
+                hint.setText(selection==null ? "Tap an area to select it. Pinch to zoom." :
+                        "Adjust Range, then Restore or Erase the highlighted area.");
+            } else if (!working) hint.setText((tool==CutoutMask.Tool.RECHECK ?
                     "Tap an area to analyze it again." : tool==CutoutMask.Tool.RESTORE ?
                     "Paint back the original." : "Paint away the background.")+
                     " Use two fingers to zoom and pan.");
@@ -892,17 +973,23 @@ final class PhotoLibrary implements AutoCloseable {
 
         private void working(boolean on,String text) {
             working=on;
-            view.setEnabled(!on && input!=null);
-            undo.setEnabled(!on && mask.edits.size()>initial);
-            save.setEnabled(!on && mask.edits.size()>initial);
+            view.setEnabled(!on && output!=null);
+            for (Button mode : modes) mode.setEnabled(!on);
+            slider.setEnabled(!on);
+            undo.setEnabled(!on && (selection!=null || mask.edits.size()>initial));
+            save.setEnabled(!on && selection==null && mask.edits.size()>initial);
             undo.setAlpha(undo.isEnabled() ? 1f : .45f);
             save.setAlpha(save.isEnabled() ? 1f : .45f);
+            if (!on) selectTool(view.tool);
             if (text!=null) hint.setText(text);
-            else selectTool(view.tool);
         }
 
         private void stroke(CutoutMask.Tool tool,float[] points,float radius) {
             if (working) return;
+            if (tool==CutoutMask.Tool.SMART) {
+                smartTap((int)points[0],(int)points[1]);
+                return;
+            }
             if (tool==CutoutMask.Tool.RECHECK &&
                     mask.edits.stream().filter(edit -> edit.detail!=null).count()>=6) {
                 hint.setText("Six local passes used. Continue with Restore or Erase.");
@@ -912,7 +999,13 @@ final class PhotoLibrary implements AutoCloseable {
         }
 
         private void undo() {
-            if (working || mask.edits.size()<=initial) return;
+            if (working) return;
+            if (selection!=null) {
+                clearSelection();
+                working(false,null);
+                return;
+            }
+            if (mask.edits.size()<=initial) return;
             render(null,null,-1);
         }
 
@@ -932,7 +1025,8 @@ final class PhotoLibrary implements AutoCloseable {
                             if (detail!=null) next.edits.add(detail);
                             else problem="No clear edge found. Try a larger circle or paint manually.";
                         }
-                    } else if (mode!=null) next.edits.add(new CutoutMask.Stroke(mode,points,radius));
+                    } else if (selection!=null) next.edits.add(new CutoutMask.Stroke(mode,selection));
+                    else if (mode!=null) next.edits.add(new CutoutMask.Stroke(mode,points,radius));
                     if (problem==null) result=BackgroundRemoval.preview(input,next,stopped);
                 } catch (Exception | OutOfMemoryError | LinkageError e) {
                     problem="Couldn’t update the cutout. Try a manual correction.";
@@ -944,6 +1038,8 @@ final class PhotoLibrary implements AutoCloseable {
                     if (edited!=null) {
                         mask.edits.clear();
                         mask.edits.addAll(next.edits);
+                        clearSelection();
+                        output=edited;
                         view.display(input,edited);
                     }
                     working(false,error);
@@ -998,7 +1094,7 @@ final class PhotoLibrary implements AutoCloseable {
 
     private void preview(File entry) { preview(entry,null,null); }
 
-    private void preview(File entry,File before,CutoutMask mask) {
+    void preview(File entry,File before,CutoutMask mask) {
         if (busy) return;
         ImageView photo = new ImageView(host);
         photo.setBackgroundColor(Color.BLACK);

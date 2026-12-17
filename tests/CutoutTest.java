@@ -35,7 +35,41 @@ public final class CutoutTest {
             throw new AssertionError("PNG pixel mismatch");
     }
 
+    private static void smartSelection() {
+        int w=90,h=60;
+        int[] image=new int[w*h];
+        byte[] coverage=new byte[w*h];
+        Arrays.fill(image,0xffbc7730);
+        for (int y=5;y<55;y++) {
+            for (int x=15;x<65;x++) image[y*w+x]=0xff183878+(x-15)*0x010101;
+            image[y*w+80]=image[y*w+15];
+            coverage[y*w+32]=(byte)255;
+        }
+        SmartSelection narrow=SmartSelection.find(image,coverage,w,h,15,25,0);
+        SmartSelection region=SmartSelection.find(image,coverage,w,h,15,25,40);
+        if (narrow.contains(30,25) || !region.contains(30,25) || region.contains(33,25)
+                || region.contains(80,25) || region.contains(10,25)) throw new AssertionError("Selection crossed a boundary");
+        int[] overlay=new int[w*h];
+        region.highlight(overlay);
+        if (overlay[25*w+15]==0 || overlay[25*w+32]!=0) throw new AssertionError("Overlay");
+        image[25*w+15]=0;
+        if (SmartSelection.find(image,coverage,w,h,15,25,100)!=null) throw new AssertionError("Transparent seed");
+        CutoutMask mask=new CutoutMask(new EdgeMatte(new int[]{0},new float[]{0},1,1),w,h);
+        mask.edits.add(new CutoutMask.Stroke(CutoutMask.Tool.RESTORE,region));
+        int[] row=new int[w*16];
+        Arrays.fill(row,0x80123456);
+        mask.apply(row,25*16,h*16,new float[row.length]);
+        if (row[24*16]!=0x80123456 || row[40*16]!=0) throw new AssertionError("Full size restore");
+        CutoutMask erased=new CutoutMask(new EdgeMatte(new int[]{0},new float[]{1},1,1),w,h);
+        erased.edits.add(new CutoutMask.Stroke(CutoutMask.Tool.ERASE,region));
+        Arrays.fill(row,0xff123456);
+        erased.apply(row,25*16,h*16,new float[row.length]);
+        if (row[24*16]!=0 || row[40*16]!=0xff123456) throw new AssertionError("Full size erase");
+        System.out.println("Smart selection range, alpha boundaries, restore and erase passed");
+    }
+
     public static void main(String[] args) throws Exception {
+        smartSelection();
         edits();
         lossless();
         EdgeMatte matte=new EdgeMatte(new int[]{0,0},new float[]{0,1},2,1);

@@ -13,7 +13,7 @@ final class RefineView extends View {
     private final Path path=new Path();
     private final BitmapShader checks;
     private final float dp;
-    private Bitmap original,result;
+    private Bitmap original,result,highlight;
     private float zoom=1,dx,dy,lastX,lastY,lastSpan;
     private boolean moving;
     private float[] points=new float[128];
@@ -42,6 +42,11 @@ final class RefineView extends View {
         invalidate();
     }
 
+    void highlight(Bitmap overlay) {
+        highlight=overlay;
+        invalidate();
+    }
+
     private float scale() {
         return zoom*Math.min((float)getWidth()/original.getWidth(),(float)getHeight()/original.getHeight());
     }
@@ -67,8 +72,9 @@ final class RefineView extends View {
             paint.setAlpha(255);
         }
         c.drawBitmap(result,null,bounds,paint);
+        if (highlight!=null) c.drawBitmap(highlight,null,bounds,paint);
         if (used>0) {
-            float radius=size*dp/s;
+            float radius=(tool==CutoutMask.Tool.SMART ? 8 : size)*dp/s;
             paint.setColor(tool==CutoutMask.Tool.ERASE ? 0x88ff7069 : 0x8872eadc);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
@@ -86,7 +92,7 @@ final class RefineView extends View {
     private void mark(float screenX,float screenY) {
         float x=(screenX-left())/scale(),y=(screenY-top())/scale();
         if (x<0 || x>=original.getWidth() || y<0 || y>=original.getHeight()) return;
-        if (tool==CutoutMask.Tool.RECHECK) used=0;
+        if (tool==CutoutMask.Tool.RECHECK || tool==CutoutMask.Tool.SMART) used=0;
         if (used>0 && Math.hypot(x-points[used-2],y-points[used-1])<dp/scale()) return;
         if (used==points.length) points=Arrays.copyOf(points,used*2);
         points[used++]=x;
