@@ -16,6 +16,12 @@ final class CylinderView extends android.widget.FrameLayout {
     private final int columns, rows;
     private final CylinderLayout layout;
     private final float gap;
+    private final float[] fitted=new float[2];
+    private final Map<File,Float> widths;
+    private final float[] fractions;
+    private boolean arrange=true;
+    private boolean measuring,hasCutouts;
+    private int measureIndex;
     private final GestureDetector drag;
     private final ScaleGestureDetector pinch;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -53,10 +59,12 @@ final class CylinderView extends android.widget.FrameLayout {
     private final RectF flightBounds = new RectF();
     private boolean scaling;
 
-    CylinderView(Context context, File[] files, Consumer<File> open, Decoder decoder, PrivateStore vault, Pools.Cylinder design) {
+    CylinderView(Context context, File[] files, Consumer<File> open, Decoder decoder, PrivateStore vault, Pools.Cylinder design, Map<File,Float> panelWidths) {
         super(context);
         this.decoder = decoder;
         tiles = files;
+        widths=panelWidths;
+        fractions=new float[tiles.length];
         int[] settings = design==null ? BatchStore.layout(context) :
                 new int[]{design.spacing,design.density};
         startingZoom = design==null ? 1f : 300f/design.radius;
@@ -136,14 +144,17 @@ final class CylinderView extends android.widget.FrameLayout {
     }
 
     private void load(File file,int target) {
-        if (failed.contains(file) || !pending.add(file)) return;
+        if (loader.isShutdown() || failed.contains(file) || !pending.add(file)) return;
         loader.execute(() -> {
-            Bitmap bitmap = decoder.decode(file,target);
+            PanelImage panel=new PanelImage(decoder.decode(file,target));
+            Bitmap bitmap=panel.bitmap;
             post(() -> {
                 pending.remove(file);
                 if (loader.isShutdown()) return;
                 if (bitmap == null) failed.add(file);
-                else if (visible.containsKey(file)) {
+                else {
+                    if (widths.putIfAbsent(file,panel.widthFraction())==null) arrange=true;
+                    if (!visible.containsKey(file)) { invalidate(); return; }
                     cache.put(file,bitmap);
                     decoded.put(file,target);
                 }
@@ -179,6 +190,28 @@ final class CylinderView extends android.widget.FrameLayout {
         return null;
     }
 
+    // Fill unknown widths one at a time after visible panels. Never hold a
+    // gallery of decoded images in memory just to calculate the layout.
+    private void measureNext() {
+        if (measuring || loader.isShutdown() || !pending.isEmpty()) return;
+        while (measureIndex<tiles.length) {
+            File file=tiles[measureIndex++];
+            if (widths.containsKey(file) || videos.contains(file)) continue;
+            measuring=true;
+            loader.execute(() -> {
+                PanelImage thumb=new PanelImage(decoder.decode(file,160));
+                float fraction=thumb.widthFraction();
+                post(() -> {
+                    if (loader.isShutdown()) return;
+                    measuring=false;
+                    if (widths.putIfAbsent(file,fraction)==null && fraction>0) arrange=true;
+                    invalidate();
+                });
+            });
+            return;
+        }
+    }
+
     private void prioritize() {
         order.clear();
         order.addAll(visible.keySet());
@@ -191,6 +224,7 @@ final class CylinderView extends android.widget.FrameLayout {
             if (pending.size()<3 && decoded.getOrDefault(file,0)!=target) load(file,target);
             if (active && videos.contains(file) && wanted.size()<players.size()) wanted.add(file);
         }
+        if (active && hasCutouts) measureNext();
         for (CylinderVideo player : players) if (!wanted.contains(player.file())) player.bind(null);
         for (File file : wanted) {
             if (playerFor(file)!=null) continue;
@@ -259,44 +293,53 @@ final class CylinderView extends android.widget.FrameLayout {
     private File render(Canvas canvas,float x,float y) {
         float f=focal(), cx=getWidth()/2f, cy=getHeight()/2f;
         float half=(float)Math.tan(Math.PI/columns);
-        for(int col=0;col<columns;col++){
-            double angle=layout.angle(col,yaw);
-            float sin=(float)Math.sin(angle), cos=(float)Math.cos(angle);
-            if(cos<=0 || Math.abs(angle)>Math.atan(cx/f)+Math.PI/columns) continue;
-            for(int row=0;row<rows;row++){
-                int index=layout.index(row,col);
-                if(index<0) continue;
-                File file=tiles[index];
-                float center=(2*row+1-rows)*half-vertical;
-                float far=cos+half*Math.abs(sin);
-                if ((Math.abs(center)-half)*f>cy*far) continue;
-                if (canvas!=null) {
-                    float near=Math.max(.1f,cos-half*Math.abs(sin));
-                    float pixels=2*half*f/(near*near);
-                    visible.merge(file,pixels,Math::max);
-                    distance.merge(file,(float)(angle*angle+center*center),Math::min);
-                }
-                Bitmap image=cache.get(file);
-                if (image==null) continue;
-                float w=image.getWidth(), h=image.getHeight();
-                float scale=half*(1-2*gap)/Math.max(w,h);
-                for(int i=0;i<8;i+=2){
-                    boolean right=i==2||i==4, bottom=i>=4;
-                    src[i]=right?w:0;
-                    src[i+1]=bottom?h:0;
-                    float u=(right?1:-1)*w*scale;
-                    float perspective=f/Math.max(.01f,cos-u*sin);
-                    dst[i]=cx+(sin+u*cos)*perspective;
-                    dst[i+1]=cy+(center+(bottom?1:-1)*h*scale)*perspective;
-                }
-                if(!projection.setPolyToPoly(src,0,dst,0,4)) continue;
-                if(canvas!=null) drawPanel(canvas,file,image);
-                else if(projection.invert(inverse)){
-                    touch[0]=x;
-                    touch[1]=y;
-                    inverse.mapPoints(touch);
-                    if(touch[0]>=0 && touch[0]<w && touch[1]>=0 && touch[1]<h) return file;
-                }
+        if (arrange) {
+            for (int i=0;i<tiles.length;i++) {
+                fractions[i]=widths.getOrDefault(tiles[i],0f);
+                hasCutouts|=fractions[i]>0;
+            }
+            layout.arrange(fractions);
+            arrange=false;
+        }
+        double limit=Math.atan(cx/f)+Math.PI/columns;
+        for(int index=0;index<tiles.length;index++){
+            double angle=layout.panelAngle(index,yaw);
+            if(Math.abs(angle)>limit) continue;
+            float sin=(float)Math.sin(angle),cos=(float)Math.cos(angle);
+            if(cos<=0) continue;
+            int row=index/columns;
+            File file=tiles[index];
+            float center=(2*row+1-rows)*half-vertical;
+            float far=cos+half*Math.abs(sin);
+            if ((Math.abs(center)-half)*f>cy*far) continue;
+            if (canvas!=null) {
+                float near=Math.max(.1f,cos-half*Math.abs(sin));
+                float pixels=2*half*f/(near*near);
+                visible.merge(file,pixels,Math::max);
+                distance.merge(file,(float)(angle*angle+center*center),Math::min);
+            }
+            Bitmap image=cache.get(file);
+            if (image==null) continue;
+            float w=image.getWidth(), h=image.getHeight();
+            layout.fit(index,w,h,vertical,gap,fitted);
+            center=fitted[0];
+            float scale=fitted[1];
+            for(int i=0;i<8;i+=2){
+                boolean right=i==2||i==4, bottom=i>=4;
+                src[i]=right?w:0;
+                src[i+1]=bottom?h:0;
+                float u=(right?1:-1)*w*scale;
+                float perspective=f/Math.max(.01f,cos-u*sin);
+                dst[i]=cx+(sin+u*cos)*perspective;
+                dst[i+1]=cy+(center+(bottom?1:-1)*h*scale)*perspective;
+            }
+            if(!projection.setPolyToPoly(src,0,dst,0,4)) continue;
+            if(canvas!=null) drawPanel(canvas,file,image);
+            else if(projection.invert(inverse)){
+                touch[0]=x;
+                touch[1]=y;
+                inverse.mapPoints(touch);
+                if(touch[0]>=0 && touch[0]<w && touch[1]>=0 && touch[1]<h) return file;
             }
         }
         return null;

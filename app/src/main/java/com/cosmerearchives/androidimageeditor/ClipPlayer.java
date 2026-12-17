@@ -49,6 +49,11 @@ final class ClipPlayer extends FrameLayout implements TextureView.SurfaceTexture
         });
         controls.addView(play);
         progress = new SeekBar(context);
+        progress.setOnTouchListener((view,event) -> {
+            if (event.getActionMasked()==MotionEvent.ACTION_DOWN)
+                view.getParent().requestDisallowInterceptTouchEvent(true);
+            return false;
+        });
         progress.setContentDescription("Video position");
         progress.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar bar) {}

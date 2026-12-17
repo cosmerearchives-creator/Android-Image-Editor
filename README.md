@@ -2,6 +2,10 @@
 
 This Android 9+ gallery keeps the application ID `com.cosmerearchives.androidimageeditor`. The standard launcher opens My gallery. Choose **+ Media** to import copies, tap a thumbnail to view or remove it, or choose **Explore** to stand inside the cylinder. Drag to turn or move vertically, pinch to zoom, and tap a photo to open it. **Recenter** restores the initial view.
 
+On a phone, swipe left or right in the full-screen viewer to move through photos and videos in gallery or pool order. In Explore, swipes follow the cylinder order and skip repeated copies. Drag a video's timeline to seek.
+
+Thumbnails and cylinders ignore fully transparent outer margins for display. Explore fits cutouts side by side, upright and in proportion. Quest packs cutouts closer with fly-through off. With fly-through on, each photo keeps its own animation slot. Saved originals and exported cutout PNGs retain their full canvas.
+
 Quest opens the VR gallery menu. Choose **Enter Gallery** to view the same local collection. Click the right thumbstick to return. Phone and headset installations store their own copies. The former creator and project screens have been removed. Previous project files are left untouched.
 
 GitHub's public latest stable release endpoint is checked at launch and through **Check for Updates**. The app downloads the versioned APK, checks its byte count and SHA-256 digest, then checks its package name, version and signing certificate before passing it to Android's installer. Android asks the user to approve installation. The app uses the same package ID and signing certificate to update in place.

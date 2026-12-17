@@ -1,6 +1,8 @@
 package com.cosmerearchives.androidimageeditor;
 
 import android.app.*;
+import androidx.viewpager.widget.PagerAdapter;
+import androidx.viewpager.widget.ViewPager;
 import android.content.Intent;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
@@ -18,8 +20,9 @@ final class PhotoLibrary implements AutoCloseable {
     private final Activity host;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService images = Executors.newFixedThreadPool(2);
-    private final LruCache<File, Bitmap> cache = new LruCache<File,Bitmap>(16<<20) {
-        @Override protected int sizeOf(File file, Bitmap image) { return image.getAllocationByteCount(); }
+    private final Map<File,Float> panelWidths=new ConcurrentHashMap<>();
+    private final LruCache<File, PanelImage> cache = new LruCache<File,PanelImage>(16<<20) {
+        @Override protected int sizeOf(File file, PanelImage image) { return image.bitmap.getAllocationByteCount(); }
     };
     private final FrameLayout body;
     private final TextView title, detail;
@@ -222,6 +225,7 @@ final class PhotoLibrary implements AutoCloseable {
                                 if (vault == null) BatchStore.remove(host,item);
                                 else vault.remove(item);
                                 cache.remove(item);
+                                panelWidths.remove(item);
                                 pools.forget(item.getName());
                             }
                         } finally {
@@ -677,17 +681,22 @@ final class PhotoLibrary implements AutoCloseable {
                 tile.setPadding(border,border,border,border);
                 tile.setBackgroundColor(marked ? 0xffaca5ff : Color.TRANSPARENT);
                 tile.setSelected(marked);
-                tile.setImageBitmap(cache.get(file));
-                if (!closed && cache.get(file) == null) images.execute(() -> {
-                    if (closed || generation!=gridGeneration) return;
-                    Bitmap cached=cache.get(file);
-                    Bitmap thumb = cached!=null ? cached : decode(file,512,source);
-                    if (closed || generation!=gridGeneration || thumb==null) return;
-                    cache.put(file,thumb);
-                    host.runOnUiThread(() -> {
-                        if (!closed && generation==gridGeneration && tile.getTag() == file) tile.setImageBitmap(thumb);
+                PanelImage cached=cache.get(file);
+                if (cached!=null) cached.show(tile);
+                else {
+                    tile.setImageBitmap(null);
+                    if (!closed) images.execute(() -> {
+                        if (closed || generation!=gridGeneration) return;
+                        PanelImage existing=cache.get(file);
+                        PanelImage thumb=existing!=null ? existing : new PanelImage(decode(file,512,source));
+                        if (closed || generation!=gridGeneration || thumb.bitmap==null) return;
+                        panelWidths.put(file,thumb.widthFraction());
+                        cache.put(file,thumb);
+                        host.runOnUiThread(() -> {
+                            if (!closed && generation==gridGeneration && tile.getTag()==file) thumb.show(tile);
+                        });
                     });
-                });
+                }
                 return tile;
             }
         });
@@ -1092,14 +1101,77 @@ final class PhotoLibrary implements AutoCloseable {
         photo.setBackground(bg);
     }
 
-    private void preview(File entry) { preview(entry,null,null); }
+    private void preview(File entry) { browse(entries,entry); }
+
+    void browse(File[] items,File entry) {
+        if (busy || closed) return;
+        int index=Arrays.asList(items).indexOf(entry);
+        if (items.length<2 || index<0) {
+            preview(entry,null,null);
+            return;
+        }
+        Dialog dialog=new Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        ViewPager pager=new ViewPager(host);
+        pager.setBackgroundColor(Color.BLACK);
+        pager.setAdapter(new PagerAdapter() {
+            FrameLayout active;
+
+            @Override public int getCount() { return items.length; }
+            @Override public boolean isViewFromObject(View view,Object page) { return view==page; }
+
+            // Neighboring pages only need a poster. A video decoder belongs to the active page.
+            private void poster(FrameLayout page) {
+                page.removeAllViews();
+                File item=(File)page.getTag();
+                ImageView image=new ImageView(host);
+                FrameLayout.LayoutParams size=new FrameLayout.LayoutParams(-1,-1);
+                size.topMargin=dp(56);
+                size.bottomMargin=dp(64);
+                page.addView(image,size);
+                display(dialog,image,item,768);
+            }
+
+            @Override public Object instantiateItem(ViewGroup parent,int position) {
+                FrameLayout page=new FrameLayout(host);
+                page.setTag(items[position]);
+                parent.addView(page);
+                if (position!=pager.getCurrentItem()) poster(page);
+                return page;
+            }
+
+            @Override public void setPrimaryItem(ViewGroup parent,int position,Object current) {
+                if (current==active || closed) return;
+                if (active!=null && active.getParent()!=null) poster(active);
+                active=(FrameLayout)current;
+                showPage(dialog,active,items[position],null,null);
+            }
+
+            @Override public void destroyItem(ViewGroup parent,int position,Object object) {
+                FrameLayout page=(FrameLayout)object;
+                if (active==page) active=null;
+                page.removeAllViews();
+                parent.removeView(page);
+            }
+        });
+        pager.setCurrentItem(index,false);
+        dialog.setContentView(pager);
+        show(dialog);
+    }
 
     void preview(File entry,File before,CutoutMask mask) {
         if (busy) return;
-        ImageView photo = new ImageView(host);
+        Dialog dialog=new Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        FrameLayout frame=new FrameLayout(host);
+        dialog.setContentView(frame);
+        show(dialog);
+        showPage(dialog,frame,entry,before,mask);
+    }
+
+    private void showPage(Dialog dialog,FrameLayout frame,File entry,File before,CutoutMask mask) {
+        // Keep the poster visible until the full-resolution preview arrives.
+        ImageView photo=frame.getChildAt(0) instanceof ImageView poster ? poster : new ImageView(host);
+        frame.removeAllViews();
         photo.setBackgroundColor(Color.BLACK);
-        Dialog dialog = new Dialog(host, android.R.style.Theme_Material_NoActionBar_Fullscreen);
-        FrameLayout frame = new FrameLayout(host);
         boolean video = isVideo(entry);
         if (video) {
             FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(-1,-1);
@@ -1162,18 +1234,26 @@ final class PhotoLibrary implements AutoCloseable {
             });
             frame.addView(save,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
         }
-        dialog.setContentView(frame);
-        show(dialog);
         if (!video) display(dialog,photo,entry);
     }
 
     private void display(Dialog dialog,ImageView photo,File entry) {
+        display(dialog,photo,entry,2048);
+    }
+
+    private void display(Dialog dialog,ImageView photo,File entry,int target) {
+        if (closed) return;
         photo.setTag(entry);
-        images.execute(() -> {
-            Bitmap image = decode(entry,2048);
+        Future<?> request=images.submit(() -> {
+            Bitmap image=decode(entry,target);
             host.runOnUiThread(() -> {
-                if (dialog.isShowing() && photo.getTag()==entry) photo.setImageBitmap(image);
+                if (!closed && dialog.isShowing() && photo.getParent()!=null && photo.getTag()==entry)
+                    photo.setImageBitmap(image);
             });
+        });
+        photo.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) {}
+            public void onViewDetachedFromWindow(View v) { request.cancel(false); }
         });
     }
 
@@ -1499,7 +1579,8 @@ final class PhotoLibrary implements AutoCloseable {
         if (vault!=null) cache.evictAll();
         int repeats=design==null ? BatchStore.galleryMultiplier(host) : design.repeats;
         File[] tiles=BatchStore.sphereTiles(media,repeats,pools.usesOrder(pool,design));
-        cylinder=new CylinderView(host,tiles,this::preview,this::decode,vault,design);
+        File[] sequence=new LinkedHashSet<>(Arrays.asList(tiles)).toArray(new File[0]);
+        cylinder=new CylinderView(host,tiles,file -> browse(sequence,file),this::decode,vault,design,panelWidths);
         body.addView(cylinder);
         Button center=button("Recenter",v -> cylinder.reset());
         if (design==null) {

@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.net.Uri;
 import java.io.File;
 import java.io.FileInputStream;
@@ -77,6 +79,10 @@ public final class BatchStore {
             .getInt("flyOpacityPercent",100)));
     }
     public static void saveFlyInterval(Context ctx,int seconds){
+        if ((flyInterval(ctx)==0)!=(seconds==0)) {
+            sphere(ctx).delete();
+            sphereDepth(ctx).delete();
+        }
         ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE).edit()
             .putInt("flyInterval",seconds==0?0:Math.max(12,Math.min(120,seconds))).apply();
     }
@@ -125,8 +131,8 @@ public final class BatchStore {
     }
     public static File wall(Context ctx){return cache(ctx,"wall.png");}
     public static File wallDepth(Context ctx){return cache(ctx,"wall_depth.png");}
-    public static File sphere(Context ctx){return cache(ctx,"cylinder_v5.png");}
-    public static File sphereDepth(Context ctx){return cache(ctx,"cylinder_depth_v5.png");}
+    public static File sphere(Context ctx){cache(ctx,"cylinder_v5.png").delete();return cache(ctx,"cylinder_v6.png");}
+    public static File sphereDepth(Context ctx){cache(ctx,"cylinder_depth_v5.png").delete();return cache(ctx,"cylinder_depth_v6.png");}
     private static File[] entries(Context ctx){
         File[] items=root(ctx).listFiles(f->f.isDirectory()&&new File(f,PHOTO).isFile());
         if(items==null)return new File[0];
@@ -521,14 +527,23 @@ public final class BatchStore {
     private static Bitmap decode(File file){
         return file.isFile()?BitmapFactory.decodeFile(file.getAbsolutePath()):null;
     }
-    private static void drawTiles(Context ctx,File[] items,Canvas canvas,int width,int height,
+    static void drawTiles(Context ctx,File[] items,Canvas canvas,int width,int height,
                                   int cols,int rows,boolean depths,boolean gallerySection,IntConsumer progress){
-        Paint backdrop=new Paint();
+        // Fly-through and legacy depth maps address fixed atlas cells. Static
+        // galleries can pack runs of cutouts outward from the center of each row.
+        boolean pack=gallerySection && !depths && flyInterval(ctx)==0;
+        float edge=0;
         // The cylindrical gallery needs transparent gaps so its environment is visible.
         // Existing wall exports continue to use their original solid background.
         if(!gallerySection)canvas.drawColor(depths?Color.rgb(96,96,96):Color.rgb(19,17,28));
         int tileW=width/cols,tileH=height/rows;
-        for(int i=0;i<items.length;i++){
+        for(int step=0;step<items.length;step++){
+            int start=step/cols*cols;
+            int count=Math.min(cols,items.length-start);
+            int middle=start+count/2;
+            boolean leftHalf=pack && step<middle;
+            int i=leftHalf ? middle-1-(step-start) : step;
+            if (step==start || step==middle) edge=(middle-start)*tileW;
             Bitmap image=decode(new File(items[i],depths?DEPTH:PHOTO));
             if(image!=null){
                 try{
@@ -538,15 +553,24 @@ public final class BatchStore {
                         Math.max(1f,Math.min(tileW,tileH)*settings[0]/100f):
                         depths?2:Math.max(4,Math.min(tileW,tileH)/45f);
                     float innerW=tileW-2*margin,innerH=tileH-2*margin;
-                    float scale=Math.min(innerW/image.getWidth(),innerH/image.getHeight());
-                    float drawW=image.getWidth()*scale,drawH=image.getHeight()*scale;
+                    boolean trim=gallerySection && !depths && !new File(items[i],DEPTH).isFile()
+                            && !new File(items[i],"video.mp4").isFile();
+                    Rect crop=trim ? PanelImage.content(image) : null;
+                    int w=crop==null ? image.getWidth() : crop.width();
+                    int h=crop==null ? image.getHeight() : crop.height();
+                    float scale=Math.min(innerW/w,innerH/h);
+                    float drawW=w*scale,drawH=h*scale;
                     float left=ix*tileW+(tileW-drawW)/2.f;
+                    if (pack && crop!=null) {
+                        if (count==1) edge=(tileW-drawW)/2f-margin;
+                        left=leftHalf ? edge-margin-drawW : edge+margin;
+                    }
+                    edge=leftHalf ? left-margin : left+drawW+margin;
                     float top=iy*tileH+(tileH-drawH)/2.f;
-                    canvas.drawBitmap(image,null,new android.graphics.RectF(
-                        left,top,left+drawW,top+drawH),paint);
+                    canvas.drawBitmap(image,crop,new RectF(left,top,left+drawW,top+drawH),paint);
                 }finally{image.recycle();}
             }
-            if(progress!=null)progress.accept((i+1)*100/items.length);
+            if(progress!=null)progress.accept((step+1)*100/items.length);
         }
     }
     // The live color texture stores only the 4:1 photo band. Its pixel count

@@ -56,6 +56,7 @@ dependencies {
     testImplementation "junit:junit:4.13.2"
     testImplementation "org.robolectric:robolectric:4.14.1"
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2'
+    implementation "androidx.viewpager:viewpager:1.1.0"
     implementation 'androidx.core:core:1.15.0'
     implementation 'androidx.documentfile:documentfile:1.0.1'
     implementation 'org.khronos.openxr:openxr_loader_for_android:1.1.43'
