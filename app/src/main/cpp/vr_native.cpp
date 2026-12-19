@@ -999,6 +999,7 @@ void run(JNIEnv* env, jobject activity) {
                 panelScale=1.f;
                 panelAngle=0.f;
                 galleryX=galleryZ=galleryY=galleryYaw=galleryTime=0.f;
+                menu.flights={};
                 dragMode=DragMode::None;
             }
             // Starfield sphere requires no 3D environment meshes or depth buffer.
@@ -1040,6 +1041,21 @@ void run(JNIEnv* env, jobject activity) {
                     if(radius>limit){nx*=limit/radius;nz*=limit/radius;}
                     galleryX=nx;galleryZ=nz;
                 }
+                const auto& left=sceneViews[0].pose.position;
+                const auto& right=sceneViews[1].pose.position;
+                const auto& q=sceneViews[0].pose.orientation;
+                using Flights=vrui::GalleryFlights;
+                Flights::Point viewer{galleryX+(left.x+right.x)*.5f,
+                    std::clamp(galleryY+(left.y+right.y)*.5f,-2.35f,2.35f),galleryZ+(left.z+right.z)*.5f};
+                float limit=menu.galleryRadius-.25f;
+                float scale=limit/std::max(limit,std::hypot(viewer.x,viewer.z));
+                viewer.x*=scale;
+                viewer.z*=scale;
+                Flights::Point forward{-2.f*(q.x*q.z+q.w*q.y),2.f*(q.w*q.x-q.y*q.z),
+                    -1.f+2.f*(q.x*q.x+q.y*q.y)};
+                menu.flights.update(galleryTime,menu.galleryFlyInterval,menu.tileCount(),
+                    menu.tileColumns(),menu.tileRows(),menu.galleryRadius,
+                    Flights::rotate(viewer,galleryYaw),Flights::rotate(forward,galleryYaw));
             }
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_BLEND);
@@ -1069,7 +1085,7 @@ void run(JNIEnv* env, jobject activity) {
                     if(total>eyeLimit){cx*=eyeLimit/total;cz*=eyeLimit/total;}
                     const float camera[]={
                         cx,std::clamp(view.pose.position.y+galleryY,-2.35f,2.35f),cz};
-                    menu.drawSphere(quaternion,tangents,eyeSign,camera,galleryYaw,galleryTime);
+                    menu.drawSphere(quaternion,tangents,eyeSign,camera,galleryYaw);
                 }else{
                     menu.draw(page,hovered,pointerX,pointerY,pointer);
                 }

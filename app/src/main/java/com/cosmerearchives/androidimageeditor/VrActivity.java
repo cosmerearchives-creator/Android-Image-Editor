@@ -190,7 +190,7 @@ public final class VrActivity extends Activity {
                 case 1: design.density=Math.max(1,Math.min(6,design.density+change)); break;
                 case 2: design.repeats=Math.max(1,Math.min(8,design.repeats+change)); break;
                 case 3: design.radius=Math.max(250,Math.min(500,design.radius+25*change)); break;
-                case 4: design.interval=Math.max(0,Math.min(120,design.interval+12*change)); break;
+                case 4: design.interval=Math.max(0,Math.min(120,design.interval+change)); break;
                 case 5: design.opacity=Math.max(10,Math.min(100,design.opacity+10*change)); break;
             }
             return;
@@ -208,9 +208,7 @@ public final class VrActivity extends Activity {
                 Math.max(250,Math.min(500,BatchStore.radiusCm(this)+25*change)));
         }else if(field==4){
             int current=BatchStore.flyInterval(this);
-            BatchStore.saveFlyInterval(this,change>0?
-                (current==0?12:Math.min(120,current+12)):
-                (current<=12?0:current-12));
+            BatchStore.saveFlyInterval(this,current+change);
         }else if(field==5){
             BatchStore.saveFlyOpacityPercent(this,
                 Math.max(10,Math.min(100,BatchStore.flyOpacityPercent(this)+10*change)));

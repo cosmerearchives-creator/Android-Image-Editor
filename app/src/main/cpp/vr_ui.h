@@ -1,4 +1,5 @@
 #pragma once
+#include "gallery_flights.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -121,6 +122,15 @@ struct Renderer {
     std::array<GLint,96> videoTileSlots{};
     int gallerySpacing=2,galleryDensity=3,galleryMultiplier=1;
     int galleryFlyInterval=24,galleryFlyOpacity=100;
+    GalleryFlights flights;
+    int tileCount() const {
+        const int originals=std::max(0,batchCount);
+        return std::max(originals,std::min(96,originals*std::clamp(galleryMultiplier,1,8)));
+    }
+    int tileColumns() const {
+        return int(std::ceil(std::sqrt(float(std::max(1,tileCount())*std::clamp(galleryDensity,1,6)))));
+    }
+    int tileRows() const {return std::max(1,(tileCount()+tileColumns()-1)/tileColumns());}
     bool poolActive=false;
     bool galleryResetConfirm=false;
     // Optional glTF mesh pass, initialized only when a cylinder is opened.
@@ -504,8 +514,9 @@ uniform samplerExternalOES video0,video1,video2,video3,video4,video5;
 uniform int tileVideoSlots[96];
 uniform vec4 orientation,fovTangent;
 uniform vec3 cameraPosition;
-uniform float galleryYaw,eyeSign,styleScale,galleryRadius,galleryTime,flyOpacity;
-uniform int styleInverted,galleryColumns,galleryRows,galleryTileCount,flyInterval;
+uniform float galleryYaw,eyeSign,styleScale,galleryRadius,flyOpacity;
+uniform int styleInverted,galleryColumns,galleryRows,galleryTileCount,flightCount;
+uniform vec4 flightCenter[4],flightSource[4];
 out vec4 frag;
 vec3 quat(vec3 v,vec4 q){
  vec3 t=2.0*cross(q.xyz,v);
@@ -608,40 +619,25 @@ void main(){
                  eyeSign*styleScale*(depth-.5)*.0025,.0005,.9995);
  vec4 photo=liveGalleryPixel(texcoord);
  vec3 color=mix(sky,photo.rgb,photo.a);
- // Every 24 seconds, gently send one randomly selected photograph from the
- // sphere toward the gallery origin and directly through the viewpoint.
- // Both eyes intersect the same world-space image plane for stereo motion.
- float period=float(max(1,flyInterval));
- float cycle=floor(galleryTime/period);
- float phase=mod(galleryTime,period);
- float duration=min(9.,period*.70);
- float begin=period-duration;
- if(flyInterval>0 && phase>=begin && galleryTileCount>0){
-     float progress=(phase-begin)/duration;
-     progress=progress*progress*(3.-2.*progress);
-     float angle=6.2831853*hash13(vec3(cycle+13.,2.,7.));
-     vec3 axis=vec3(sin(angle),0.,cos(angle));
-     vec3 tangent=vec3(cos(angle),0.,-sin(angle));
-     float planeDistance=mix(radius-.65,-.85,progress);
+ // The newest plane is normally farthest away. Source coordinates are
+ // fixed atlas cells, shared by both eyes and by live video sampling.
+ vec2 cells=vec2(float(galleryColumns),float(galleryRows));
+ vec2 size=vec2(min(6.2831853*radius/cells.x,2.*radius),2.*halfHeight/cells.y);
+ for(int i=0;i<4;i++){
+     if(i>=flightCount)break;
+     vec4 source=flightSource[i],center=flightCenter[i];
+     vec3 axis=vec3(source.x,0.,source.y);
      float toward=dot(ray,axis);
-     if(abs(toward)>.0001){
-         float flyT=(planeDistance-dot(eye,axis))/toward;
-         if(flyT>.005 && flyT<t){
-             vec3 onPlane=eye+ray*flyT;
-             float u=dot(onPlane,tangent)/1.0+.5;
-             float v=(onPlane.y-.05)/.78+.5;
-             if(u>=.0&&u<=1.&&v>=.0&&v<=1.){
-                 int index=int(floor(hash13(vec3(cycle+3.,13.,4.))*
-                               float(galleryTileCount)));
-                 index=clamp(index,0,galleryTileCount-1);
-                 int column=index%galleryColumns,row=index/galleryColumns;
-                 vec2 flyingUv=vec2((float(column)+u)/float(galleryColumns),
-                     .25+.50*(float(row)+v)/float(galleryRows));
-                 vec4 flying=liveGalleryPixel(flyingUv);
-                 color=mix(color,flying.rgb,flying.a*flyOpacity);
-             }
-         }
-     }
+     if(toward<=.0001)continue;
+     float flyT=dot(center.xyz-eye,axis)/toward;
+     if(flyT<=.025 || flyT>=t)continue;
+     vec3 local=eye+ray*flyT-center.xyz;
+     vec2 tile=.5+vec2(dot(local.xz,vec2(-source.y,source.x)),-local.y)/size;
+     if(any(lessThan(tile,vec2(.001)))||any(greaterThan(tile,vec2(.999))))continue;
+     vec2 flyingUv=(source.zw+tile)/cells;
+     flyingUv.y=.25+.5*flyingUv.y;
+     vec4 flying=liveGalleryPixel(flyingUv);
+     color=mix(color,flying.rgb,flying.a*flyOpacity*center.w);
  }
  frag=vec4(color,1.);
 }
@@ -745,7 +741,7 @@ void main(){
         }
     }
     void drawSphere(const float* quaternion,const float* tanFov,float eyeSign,
-                    const float* cameraPosition,float galleryYaw,float elapsed){
+                    const float* cameraPosition,float galleryYaw){
         if(!sphereTexture||!sphereProgram)return;
         const float vertices[]={
             0.f,0.f,0.f,0.f,1024.f,0.f,1.f,0.f,0.f,768.f,0.f,1.f,
@@ -768,21 +764,19 @@ void main(){
         glUniform3fv(glGetUniformLocation(sphereProgram,"cameraPosition"),1,cameraPosition);
         glUniform1f(glGetUniformLocation(sphereProgram,"galleryYaw"),galleryYaw);
         glUniform1f(glGetUniformLocation(sphereProgram,"galleryRadius"),galleryRadius);
-        glUniform1i(glGetUniformLocation(sphereProgram,"flyInterval"),galleryFlyInterval);
+        glUniform1i(glGetUniformLocation(sphereProgram,"flightCount"),flights.count);
+        if(flights.count){
+            glUniform4fv(glGetUniformLocation(sphereProgram,"flightCenter[0]"),flights.count,flights.centers.data());
+            glUniform4fv(glGetUniformLocation(sphereProgram,"flightSource[0]"),flights.count,flights.sources.data());
+        }
         glUniform1f(glGetUniformLocation(sphereProgram,"flyOpacity"),
                     std::clamp(galleryFlyOpacity,10,100)/100.f);
-        const int originals=std::max(0,batchCount);
-        const int tiles=originals>0?
-            std::max(originals,std::min(96,originals*std::clamp(galleryMultiplier,1,8))):0;
-        const int columns=std::max(1,int(std::ceil(std::sqrt(
-            float(std::max(1,tiles)*std::clamp(galleryDensity,1,6))))));
-        const int rows=std::max(1,(tiles+columns-1)/columns);
+        const int tiles=tileCount(),columns=tileColumns(),rows=tileRows();
         glUniform1i(glGetUniformLocation(sphereProgram,"galleryColumns"),columns);
         glUniform1i(glGetUniformLocation(sphereProgram,"galleryRows"),rows);
         glUniform1i(glGetUniformLocation(sphereProgram,"galleryTileCount"),tiles);
         glUniform1i(glGetUniformLocation(sphereProgram,"galleryTheme"),galleryTheme);
         glUniform1i(glGetUniformLocation(sphereProgram,"environmentDetail"),galleryDetail?1:0);
-        glUniform1f(glGetUniformLocation(sphereProgram,"galleryTime"),elapsed);
         glUniform1f(glGetUniformLocation(sphereProgram,"styleScale"),
                     1.f);
         glUniform1i(glGetUniformLocation(sphereProgram,"styleInverted"),
@@ -825,7 +819,7 @@ void main(){
                     label(v,"+",683,y+12,3,white);
                     const std::string count=(i==4&&values[i]==0?
                         std::string("OFF"):std::to_string(values[i])+
-                        (i==0||i==5?"%":i==2?"X":i==3?" CM":i==4?" SEC":""));
+                        (i==0||i==5?"%":i==2?"X":i==3?" CM":i==4?"S":""));
                     label(v,count.c_str(),490,y+12,2,white);
                 }
                 label(v,"NEW SETTINGS APPLY WHEN CYLINDER REOPENS",187,145,2,muted);

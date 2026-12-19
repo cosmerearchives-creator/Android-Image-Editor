@@ -29,6 +29,17 @@ final class PrivateStore implements AutoCloseable {
         return file.length() == 60 ? Mode.MIGRATE : Mode.UNLOCK;
     }
 
+    static boolean oldLock(Context context) {
+        File key=new File(new File(context.getNoBackupFilesDir(),ALIAS),"key");
+        try (DataInputStream in=new DataInputStream(new FileInputStream(key))) {
+            return in.readInt()!=GalleryKey.PIN_VERSION;
+        } catch (IOException unavailable) { return true; }
+    }
+
+    private static void validateLock(char[] value) {
+        if (value.length!=0 && !GalleryKey.isPin(value)) throw new IllegalArgumentException("Four digits required");
+    }
+
     private PrivateStore(File directory, byte[] key) {
         folder = directory;
         session = key;
@@ -52,6 +63,7 @@ final class PrivateStore implements AutoCloseable {
             return new PrivateStore(folder, GalleryKey.unwrap(password, Files.readAllBytes(envelope.toPath())));
         }
 
+        validateLock(password);
         // Rewrap the existing photo key without touching any photo or pool records.
         byte[] key;
         KeyStore legacy = null;
@@ -109,6 +121,7 @@ final class PrivateStore implements AutoCloseable {
     }
 
     void changePassword(char[] password) throws Exception {
+        validateLock(password);
         byte[] data = key().getEncoded();
         try {
             byte[] wrapped = GalleryKey.wrap(password,data);

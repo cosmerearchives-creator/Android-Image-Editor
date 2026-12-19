@@ -8,6 +8,14 @@ import javax.crypto.spec.*;
 
 final class GalleryKey {
     private static final int VERSION = 0x47504b01;
+    static final int PIN_VERSION = 0x47504b02;
+
+    static boolean isPin(char[] value) {
+        if (value.length!=4) return false;
+        for (char c:value) if (c<'0' || c>'9') return false;
+        return true;
+    }
+
     private static final String PURPOSE = "gallery-key-v1";
 
     private static SecretKey derive(char[] password, byte[] salt) throws GeneralSecurityException {
@@ -26,13 +34,14 @@ final class GalleryKey {
         byte[] salt = new byte[16];
         new SecureRandom().nextBytes(salt);
         byte[] sealed = VaultCipher.seal(derive(password, salt), PURPOSE, key);
-        return ByteBuffer.allocate(20 + sealed.length).putInt(VERSION).put(salt).put(sealed).array();
+        return ByteBuffer.allocate(20 + sealed.length).putInt(isPin(password) ? PIN_VERSION : VERSION).put(salt).put(sealed).array();
     }
 
     static byte[] unwrap(char[] password, byte[] record) throws GeneralSecurityException {
         if (record.length == 36 && password.length == 0 && ByteBuffer.wrap(record).getInt() == 0x4f50454e)
             return Arrays.copyOfRange(record,4,36);
-        if (record.length != 80 || ByteBuffer.wrap(record).getInt() != VERSION)
+        int version=record.length==80 ? ByteBuffer.wrap(record).getInt() : 0;
+        if (version != VERSION && (version != PIN_VERSION || !isPin(password)))
             throw new GeneralSecurityException("Unknown key format");
         return VaultCipher.open(derive(password, Arrays.copyOfRange(record,4,20)),
                 PURPOSE, Arrays.copyOfRange(record,20,80));

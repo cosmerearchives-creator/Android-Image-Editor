@@ -300,7 +300,7 @@ final class PhotoLibrary implements AutoCloseable {
         if (vault != null) {
             footer.addView(button("Gallery lock",v -> ((PrivateActivity)host).changeLock(vault)));
             footer.addView(label(PrivateStore.mode(host)==PrivateStore.Mode.OPEN ?
-                    "  No PIN" : "  PIN or password enabled",13));
+                    "  No PIN" : "  4-digit PIN enabled",13));
         }
         panel.addView(footer);
         refresh();
@@ -632,7 +632,7 @@ final class PhotoLibrary implements AutoCloseable {
         if (entries.length == 0) {
             TextView hint = label(pool != null ? "Tap + Add to choose from your gallery or device." :
                     vault == null ? "Choose media or tap + Pool to organize your library." :
-                    "Private copies stay separate on this device.\nOriginals remain outside the vault.\nUninstalling or forgetting the gallery password can make copies unrecoverable.", 16);
+                    "Private copies stay separate on this device.\nOriginals remain outside the vault.\nUninstalling or forgetting the gallery PIN can make copies unrecoverable.", 16);
             hint.setGravity(Gravity.CENTER);
             body.addView(hint);
             return;
@@ -1443,6 +1443,32 @@ final class PhotoLibrary implements AutoCloseable {
         controls(button("Library",v -> refresh()));
     }
 
+    private void flightInterval(LinearLayout page,int value,java.util.function.IntConsumer change) {
+        TextView caption=label("",15);
+        caption.setPadding(0,dp(10),0,0);
+        page.addView(caption);
+        SeekBar seek=new SeekBar(host);
+        seek.setContentDescription("Seconds between launches");
+        seek.setMax(120);
+        seek.setMinimumHeight(dp(44));
+        java.util.function.IntConsumer update=n -> {
+            change.accept(n);
+            caption.setText(n==0 ? "Fly-through off" : "Launch every "+n+(n==1 ? " second" : " seconds"));
+        };
+        seek.setProgress(value);
+        update.accept(value);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar bar,int n,boolean user) { update.accept(n); }
+            public void onStartTrackingTouch(SeekBar bar) {}
+            public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        page.addView(seek);
+        row(page,button("Off",v -> seek.setProgress(0)),
+                button("−1 sec",v -> seek.incrementProgressBy(-1)),
+                button("+1 sec",v -> seek.incrementProgressBy(1)));
+        page.addView(label("Flights last 4 seconds. Choose 1–3 seconds for overlapping flights.",14));
+    }
+
     private void slider(LinearLayout page,String text,int start,int step,int count,
                         int value,String unit,java.util.function.IntConsumer change) {
         TextView caption=label("",15);
@@ -1455,7 +1481,7 @@ final class PhotoLibrary implements AutoCloseable {
         java.util.function.IntConsumer set = position -> {
             int n=start+step*position;
             change.accept(n);
-            caption.setText(text+"   "+(n==0 && unit.equals(" sec") ? "Off" : n+unit));
+            caption.setText(text+"   "+n+unit);
         };
         seek.setProgress((value-start)/step);
         set.accept(seek.getProgress());
@@ -1520,7 +1546,7 @@ final class PhotoLibrary implements AutoCloseable {
         slider(page,"Column density",1,1,5,design.density,"",n -> design.density=n);
         slider(page,"Display copies",1,1,7,design.repeats,"×",n -> design.repeats=n);
         slider(page,"Radius",250,25,10,design.radius," cm",n -> design.radius=n);
-        slider(page,"Fly-through interval",0,12,10,design.interval," sec",n -> design.interval=n);
+        flightInterval(page,design.interval,n -> design.interval=n);
         slider(page,"Fly-through opacity",10,10,9,design.opacity,"%",n -> design.opacity=n);
         if (savedName!=null) page.addView(button("Delete cylinder",v ->
             show(new AlertDialog.Builder(host).setTitle("Delete "+savedName+"?")
@@ -1584,7 +1610,24 @@ final class PhotoLibrary implements AutoCloseable {
         body.addView(cylinder);
         Button center=button("Recenter",v -> cylinder.reset());
         if (design==null) {
-            controls(button("Library",v -> refresh()),center,vr);
+            android.content.SharedPreferences settings=host.getSharedPreferences("phone_gallery",0);
+            String key=vault==null ? "interval" : "privateInterval";
+            cylinder.setInterval(settings.getInt(key,0));
+            Button flights=button("Flights",v -> {
+                LinearLayout page=new LinearLayout(host);
+                page.setOrientation(LinearLayout.VERTICAL);
+                page.setPadding(dp(16),dp(8),dp(16),dp(12));
+                page.setBackgroundColor(0xff10131b);
+                int[] interval={settings.getInt(key,0)};
+                flightInterval(page,interval[0],n -> interval[0]=n);
+                show(new AlertDialog.Builder(host).setTitle("Fly-through")
+                        .setView(page).setNegativeButton("Cancel",null)
+                        .setPositiveButton("Apply",(d,w) -> {
+                            settings.edit().putInt(key,interval[0]).apply();
+                            cylinder.setInterval(interval[0]);
+                        }).create());
+            });
+            controls(button("Library",v -> refresh()),center,flights,vr);
         } else if (name==null) {
             controls(button("Edit",v -> editor(cylinderName.getText().toString())),
                     center,button("Save",v -> finishDesign(true)));

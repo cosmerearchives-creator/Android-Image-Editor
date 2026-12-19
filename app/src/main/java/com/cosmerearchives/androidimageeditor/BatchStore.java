@@ -71,7 +71,7 @@ public final class BatchStore {
         if (ctx instanceof VrActivity vr && vr.design!=null) return vr.design.interval;
         int value=ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE)
             .getInt("flyInterval",24);
-        return value==0?0:Math.max(12,Math.min(120,value));
+        return Math.max(0,Math.min(120,value));
     }
     public static int flyOpacityPercent(Context ctx){
         if (ctx instanceof VrActivity vr && vr.design!=null) return vr.design.opacity;
@@ -84,7 +84,7 @@ public final class BatchStore {
             sphereDepth(ctx).delete();
         }
         ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE).edit()
-            .putInt("flyInterval",seconds==0?0:Math.max(12,Math.min(120,seconds))).apply();
+            .putInt("flyInterval",Math.max(0,Math.min(120,seconds))).apply();
     }
     public static void saveFlyOpacityPercent(Context ctx,int percent){
         ctx.getSharedPreferences("vr_gallery_layout",Context.MODE_PRIVATE).edit()

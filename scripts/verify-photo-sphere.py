@@ -14,7 +14,7 @@ assert "mix(sky,photo.rgb,photo.a)" in shader, "Photos must cover stars at opaqu
 for obsolete in ("galleryTheme", "environmentDetail", "museumArchitecture",
                  "sculpture(", "themedArchitecture(", "material(vec3"):
     assert obsolete not in shader, f"Obsolete themed shading: {obsolete}"
-assert 'menu.drawSphere(quaternion,tangents,eyeSign,camera,galleryYaw,galleryTime)' in native
+assert 'menu.drawSphere(quaternion,tangents,eyeSign,camera,galleryYaw)' in native
 for call in ("menu.drawEnvironmentMesh(", "menu.drawChair(",
              "tryLoadEnvironmentAsset(env,activity,menu)",
              "tryLoadChairAsset(env,activity,menu)",

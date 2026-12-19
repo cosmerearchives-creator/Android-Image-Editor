@@ -52,17 +52,38 @@ final class CylinderView extends android.widget.FrameLayout {
     private double yaw;
     private float zoom = 1, vertical;
     private final float startingZoom;
-    private final long flyPeriod;
+    private long flyPeriod;
     private final float flyOpacity;
-    private long nextFlight, flightStart;
-    private File flying;
-    private final RectF flightBounds = new RectF();
+    private static final long FLIGHT_MS=4000;
+    private long nextFlight;
+    private final List<Flight> flights=new ArrayList<>(4);
+    private final long[] launched;
+    private int candidate;
+    private double best;
+    private boolean launching;
+
+    private static final class Flight {
+        final int index;
+        final long start;
+        final double angle;
+        final float height,target,halfWidth,halfHeight;
+        Flight(int index,long start,double angle,float height,float target,float halfWidth,float halfHeight) {
+            this.index=index;
+            this.start=start;
+            this.angle=angle;
+            this.height=height;
+            this.target=target;
+            this.halfWidth=halfWidth;
+            this.halfHeight=halfHeight;
+        }
+    }
     private boolean scaling;
 
     CylinderView(Context context, File[] files, Consumer<File> open, Decoder decoder, PrivateStore vault, Pools.Cylinder design, Map<File,Float> panelWidths) {
         super(context);
         this.decoder = decoder;
         tiles = files;
+        launched=new long[tiles.length];
         widths=panelWidths;
         fractions=new float[tiles.length];
         int[] settings = design==null ? BatchStore.layout(context) :
@@ -101,8 +122,8 @@ final class CylinderView extends android.widget.FrameLayout {
             }
             @Override public boolean onSingleTapUp(MotionEvent e) {
                 if (!scaling) {
-                    File hit = flying!=null && flightBounds.contains(e.getX(),e.getY())
-                            ? flying : render(null,e.getX(),e.getY());
+                    File hit=drawFlights(null,e.getX(),e.getY(),android.os.SystemClock.uptimeMillis());
+                    if (hit==null) hit=render(null,e.getX(),e.getY());
                     if (hit!=null) open.accept(hit);
                 }
                 return true;
@@ -120,11 +141,22 @@ final class CylinderView extends android.widget.FrameLayout {
         reset();
     }
 
+    void setInterval(int seconds) {
+        flyPeriod=Math.max(0,Math.min(120,seconds))*1000L;
+        restartFlights();
+        invalidate();
+    }
+
+    private void restartFlights() {
+        flights.clear();
+        Arrays.fill(launched,0);
+        nextFlight=android.os.SystemClock.uptimeMillis()+Math.min(2000,flyPeriod);
+    }
+
     void reset() {
         yaw = 0;
         zoom = startingZoom;
-        flying = null;
-        nextFlight = android.os.SystemClock.uptimeMillis()+2000;
+        restartFlights();
         vertical = 0;
         invalidate();
     }
@@ -179,8 +211,9 @@ final class CylinderView extends android.widget.FrameLayout {
     }
 
     private void updatePlayback() {
-        flying=null;
-        active = hasWindowFocus() && getWindowVisibility()==VISIBLE;
+        boolean focused=hasWindowFocus() && getWindowVisibility()==VISIBLE;
+        if (active!=focused) restartFlights();
+        active=focused;
         if (!active) for (CylinderVideo player : players) player.bind(null);
         invalidate();
     }
@@ -238,40 +271,74 @@ final class CylinderView extends android.widget.FrameLayout {
     @Override protected void dispatchDraw(Canvas canvas) {
         visible.clear();
         distance.clear();
+        long now=android.os.SystemClock.uptimeMillis();
+        while (!flights.isEmpty() && now-flights.get(0).start>=FLIGHT_MS) flights.remove(0);
+        launching=active && flyPeriod>0 && now>=nextFlight;
+        candidate=-1;
+        best=Double.MAX_VALUE;
         render(canvas,0,0);
         prioritize();
-        if (active && flyPeriod>0) drawFlight(canvas);
-    }
-
-    private void drawFlight(Canvas canvas) {
-        long now=android.os.SystemClock.uptimeMillis();
-        if (now>=nextFlight) {
-            for (File file : order) {
-                if (!videos.contains(file) && cache.get(file)!=null) {
-                    flying=file;
-                    flightStart=now;
-                    break;
-                }
-            }
+        if (!active || flyPeriod==0) return;
+        if (launching && candidate>=0) {
+            Bitmap image=cache.get(tiles[candidate]);
+            int w=image.getWidth(),h=image.getHeight();
+            layout.fit(candidate,w,h,vertical,gap,fitted);
+            flights.add(new Flight(candidate,now,layout.panelAngle(candidate,0),
+                    vertical+fitted[0],vertical,w*fitted[1],h*fitted[1]));
+            launched[candidate]=now;
             nextFlight=now+flyPeriod;
         }
-        float t=(now-flightStart)/3600f;
-        Bitmap image=flying==null ? null : cache.get(flying);
-        if (image==null || t>=1f) {
-            flying=null;
-            postInvalidateDelayed(Math.max(1,nextFlight-now));
-            return;
+        drawFlights(canvas,0,0,now);
+        if (!flights.isEmpty()) postInvalidateOnAnimation();
+        else if (nextFlight>now) postInvalidateDelayed(nextFlight-now);
+        // If no panel is ready, decoding or moving the camera will invalidate.
+    }
+
+    // Travel along the cylinder radius toward the viewer's launch-time height.
+    // The current camera only affects projection, never the flight trajectory.
+    private File drawFlights(Canvas canvas,float x,float y,long now) {
+        for (int i=flights.size()-1;i>=0;i--) {
+            Flight flight=flights.get(i);
+            File file=tiles[flight.index];
+            Bitmap image=cache.get(file);
+            float t=(now-flight.start)/(float)FLIGHT_MS;
+            if (image==null || t>=1) continue;
+            float radius=1-t*t*(2-t);
+            double angle=flight.angle-yaw;
+            float sin=(float)Math.sin(angle),cos=(float)Math.cos(angle);
+            float center=flight.target-vertical+(flight.height-flight.target)*radius;
+            if (cos<=0 || !project(image,cos,sin,radius,center,flight.halfWidth,flight.halfHeight)) continue;
+            if (canvas==null) {
+                if (contains(image,x,y)) return file;
+            } else {
+                paint.setAlpha(Math.round(255*flyOpacity*Math.min(1,Math.min(t*10,(1-t)*5))));
+                canvas.drawBitmap(image,projection,paint);
+                paint.setAlpha(255);
+            }
         }
-        // Approach the viewer along the camera axis, fading before the near plane.
-        float scale=Math.min((float)getWidth()/image.getWidth(),(float)getHeight()/image.getHeight())
-                * .35f/(1f-.90f*t);
-        float w=image.getWidth()*scale, h=image.getHeight()*scale;
-        float x=getWidth()/2f, y=getHeight()/2f;
-        flightBounds.set(x-w/2,y-h/2,x+w/2,y+h/2);
-        paint.setAlpha(Math.round(255*flyOpacity*Math.min(1f,Math.min(t*6,(1-t)*5))));
-        canvas.drawBitmap(image,null,flightBounds,paint);
-        paint.setAlpha(255);
-        postInvalidateOnAnimation();
+        return null;
+    }
+
+    private boolean project(Bitmap image,float cos,float sin,float radius,float center,float halfW,float halfH) {
+        float f=focal(),cx=getWidth()/2f,cy=getHeight()/2f;
+        for(int i=0;i<8;i+=2){
+            boolean right=i==2||i==4, bottom=i>=4;
+            src[i]=right?image.getWidth():0;
+            src[i+1]=bottom?image.getHeight():0;
+            float u=right?halfW:-halfW;
+            float perspective=f/Math.max(.01f,radius*cos-u*sin);
+            dst[i]=cx+(radius*sin+u*cos)*perspective;
+            dst[i+1]=cy+(center+(bottom?halfH:-halfH))*perspective;
+        }
+        return projection.setPolyToPoly(src,0,dst,0,4);
+    }
+
+    private boolean contains(Bitmap image,float x,float y) {
+        if (!projection.invert(inverse)) return false;
+        touch[0]=x;
+        touch[1]=y;
+        inverse.mapPoints(touch);
+        return touch[0]>=0 && touch[0]<image.getWidth() && touch[1]>=0 && touch[1]<image.getHeight();
     }
 
     private void drawPanel(Canvas canvas,File file,Bitmap image) {
@@ -324,22 +391,25 @@ final class CylinderView extends android.widget.FrameLayout {
             layout.fit(index,w,h,vertical,gap,fitted);
             center=fitted[0];
             float scale=fitted[1];
-            for(int i=0;i<8;i+=2){
-                boolean right=i==2||i==4, bottom=i>=4;
-                src[i]=right?w:0;
-                src[i+1]=bottom?h:0;
-                float u=(right?1:-1)*w*scale;
-                float perspective=f/Math.max(.01f,cos-u*sin);
-                dst[i]=cx+(sin+u*cos)*perspective;
-                dst[i+1]=cy+(center+(bottom?1:-1)*h*scale)*perspective;
+            if (!project(image,cos,sin,1,center,w*scale,h*scale)) continue;
+            if (canvas==null) {
+                if (contains(image,x,y)) return file;
+                continue;
             }
-            if(!projection.setPolyToPoly(src,0,dst,0,4)) continue;
-            if(canvas!=null) drawPanel(canvas,file,image);
-            else if(projection.invert(inverse)){
-                touch[0]=x;
-                touch[1]=y;
-                inverse.mapPoints(touch);
-                if(touch[0]>=0 && touch[0]<w && touch[1]>=0 && touch[1]<h) return file;
+            drawPanel(canvas,file,image);
+            if (launching && !videos.contains(file)) {
+                // Prefer centered, distinct pictures. A partially visible panel
+                // is still eligible when zooming in or looking between rows.
+                float nearX=Math.min(dst[0],dst[2]),farX=Math.max(dst[0],dst[2]);
+                if (nearX>=getWidth() || farX<=0 || Math.min(dst[1],dst[3])>=getHeight()
+                        || Math.max(dst[5],dst[7])<=0) continue;
+                double score=angle*angle+center*center;
+                if (launched[index]>0)
+                    score+=Math.max(0,4-(android.os.SystemClock.uptimeMillis()-launched[index])/1000.);
+                if (score<best) {
+                    candidate=index;
+                    best=score;
+                }
             }
         }
         return null;
